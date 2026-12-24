@@ -1,0 +1,1304 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WinNotch像素萌宠预览器</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #F3F4F6;
+      color: #111827;
+    }
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    canvas.pixelated {
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+    @keyframes petBounce {
+      0%, 100% { transform: translateY(0) scale(1); }
+      35% { transform: translateY(-3px) scale(1.06); }
+      70% { transform: translateY(1px) scale(0.97); }
+    }
+    .animate-pet-bounce {
+      animation: petBounce 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    .checker-bg {
+      background-color: #e5e7eb;
+      background-image:
+        linear-gradient(45deg, #d1d5db 25%, transparent 25%),
+        linear-gradient(-45deg, #d1d5db 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #d1d5db 75%),
+        linear-gradient(-45deg, transparent 75%, #d1d5db 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-12 selection:bg-gray-900 selection:text-white">
+
+  <!-- Toast 提示容器 -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 pointer-events-none opacity-0 translate-y-2 transition-all duration-200 bg-gray-900 text-white text-xs font-medium px-3.5 py-2 rounded-full shadow-lg">
+    已复制到剪贴板
+  </div>
+
+  <!-- 顶部真实比例 WinNotch 模拟器 -->
+  <header class="w-full bg-gradient-to-b from-slate-200/90 to-slate-100/80 border-b border-gray-200/80 shadow-xs sticky top-0 z-30 backdrop-blur-md">
+    <div class="max-w-5xl mx-auto px-4 flex flex-col items-center">
+      <!-- 模拟 Win11 顶部标签栏背景 + 居中纯黑刘海 -->
+      <div class="w-full flex items-start justify-center relative pt-0 pb-3">
+        <!-- 模拟浏览器顶部标签暗示 -->
+        <div class="hidden sm:flex items-center gap-2 absolute left-0 top-2 text-xs text-gray-400 select-none">
+          <span class="px-2.5 py-1 rounded-t-lg bg-white/70 text-gray-500 border border-b-0 border-gray-200/70">推荐 - Google Chrome</span>
+          <span class="px-2 py-1 text-gray-400">+</span>
+        </div>
+
+        <!-- 纯黑 WinNotch 刘海本体 -->
+        <div id="notch-bar"
+             class="relative bg-black text-white px-4 flex items-center justify-between gap-6 shadow-xl select-none transition-all duration-200"
+             style="border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; min-width: 248px; height: 38px;">
+          <!-- 左侧：萌宠 + 时钟 -->
+          <div class="flex items-center gap-2.5 relative">
+            <div id="notch-pet-wrap"
+                 class="relative flex items-center justify-center cursor-pointer group"
+                 title="点击摸头互动">
+              <canvas id="notch-canvas" width="20" height="20" class="pixelated block transition-transform duration-150 group-hover:scale-110" style="width: 24px; height: 24px;"></canvas>
+              <!-- 悬停系统体征气泡 -->
+              <div id="telemetry-tooltip"
+                   class="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-1/2 -translate-x-1/2 top-full mt-2.5 whitespace-nowrap bg-gray-900/95 text-gray-100 text-[11px] font-mono-code px-2.5 py-1 rounded-lg shadow-lg border border-white/10 z-40">
+                <span id="telemetry-text">CPU 24% · RAM 58%</span>
+              </div>
+            </div>
+            <span id="notch-clock" class="text-[13px] font-medium tracking-tight text-white/95 tabular-nums">17:50</span>
+          </div>
+
+          <!-- 右侧：文件黑洞微标 -->
+          <div id="notch-blackhole" class="flex items-center gap-1 text-gray-400 text-xs transition-colors">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+            </svg>
+            <span id="blackhole-count" class="tabular-nums text-[11px]">0</span>
+          </div>
+        </div>
+
+        <!-- 模拟右侧系统时间提示 -->
+        <div class="hidden sm:flex items-center gap-1.5 absolute right-0 top-2.5 text-[11px] text-gray-400 select-none">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span>刘海预览</span>
+        </div>
+      </div>
+
+      <!-- 刘海下方快捷控制条：尺寸切换 + 模拟拖入文件 -->
+      <div class="flex flex-wrap items-center justify-center gap-3 pb-3 text-xs">
+        <div class="flex items-center gap-1 bg-white/90 border border-gray-200/80 p-1 rounded-full shadow-xs">
+          <span class="text-gray-500 pl-2 pr-1">尺寸</span>
+          <button data-size="20" class="size-btn px-2.5 py-0.5 rounded-full font-medium text-gray-600 hover:text-gray-900 transition">20px</button>
+          <button data-size="24" class="size-btn px-2.5 py-0.5 rounded-full font-medium bg-gray-900 text-white transition">24px</button>
+          <button data-size="28" class="size-btn px-2.5 py-0.5 rounded-full font-medium text-gray-600 hover:text-gray-900 transition">28px</button>
+          <button data-size="32" class="size-btn px-2.5 py-0.5 rounded-full font-medium text-gray-600 hover:text-gray-900 transition">32px</button>
+        </div>
+
+        <button id="btn-sim-drag"
+                class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-gray-200/90 text-gray-700 hover:bg-gray-50 hover:border-gray-300 font-medium shadow-xs transition cursor-pointer">
+          <span>📂</span>
+          <span>模拟拖入文件</span>
+        </button>
+
+        <span class="text-gray-400 hidden md:inline">· 直接点击刘海里的宠物可触发摸头开心</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主工作区 -->
+  <main class="max-w-5xl mx-auto px-4 mt-6 space-y-5">
+    <!-- 标题栏 -->
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+      <div>
+        <h1 class="text-lg font-bold tracking-tight text-gray-900">WinNotch 像素萌宠预览器</h1>
+        <p class="text-xs text-gray-500 mt-0.5">20×20 纯代码像素矩阵 · 紫蓝猫耳白绒 + 右弯呆毛 + 粉金异色瞳 + 虹彩四角星垂坠发饰 + 发尾渐紫 + 星空露肩长袍 · 实时联动预览</p>
+      </div>
+      <div class="flex items-center gap-2 text-xs">
+        <span id="status-badge" class="px-2.5 py-1 rounded-full bg-white border border-gray-200 text-gray-600 font-medium">当前状态：待机 / 眨眼</span>
+      </div>
+    </div>
+
+    <!-- 中部两列布局：左侧状态机与调色板，右侧 12x 放大像素微调器 -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- 左侧：状态机控制 + 调色板 -->
+      <div class="lg:col-span-7 space-y-5">
+        <!-- 状态机预览卡片 -->
+        <section class="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-xs">
+          <div class="flex items-center justify-between mb-3.5">
+            <div>
+              <h2 class="text-sm font-semibold text-gray-900">四级状态机动画预览</h2>
+              <p class="text-xs text-gray-500 mt-0.5">点击切换不同状态，观察 1:1 刘海与放大镜中的实时表现</p>
+            </div>
+            <button id="btn-play-toggle"
+                    class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-medium transition cursor-pointer">
+              ⏸ 暂停动画
+            </button>
+          </div>
+
+          <div id="state-buttons" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <!-- 由 JS 动态渲染 6 个状态按钮 -->
+          </div>
+
+          <!-- 帧步进与自定义帧数控制 -->
+          <div class="mt-4 pt-3.5 border-t border-gray-100 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 text-gray-500">
+                <span>当前动画帧：</span>
+                <div id="frame-pills" class="flex flex-wrap items-center gap-1"></div>
+              </div>
+              <span id="state-desc" class="text-gray-400">自然眨眼 · 呆毛微晃</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="frame-count-input" class="text-gray-500">当前状态帧数</label>
+              <input id="frame-count-input" type="number" min="2" max="32" value="3"
+                     class="w-16 px-2 py-1 rounded-lg border border-gray-200 bg-white font-mono-code text-[11px] text-center focus:outline-none focus:border-gray-400" />
+              <button id="btn-apply-frame-count"
+                      class="px-2.5 py-1 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-700 text-[11px] font-medium transition cursor-pointer">
+                应用
+              </button>
+              <span class="text-gray-300">|</span>
+              <button id="btn-dup-frame"
+                      class="px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-medium transition cursor-pointer">
+                + 复制当前帧
+              </button>
+              <button id="btn-add-blank-frame"
+                      class="px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-medium transition cursor-pointer">
+                + 空白帧
+              </button>
+              <button id="btn-del-frame"
+                      class="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-medium transition cursor-pointer">
+                − 删除当前帧
+              </button>
+              <span id="frame-count-hint" class="text-[11px] text-gray-400 ml-auto">最少 2 帧</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 调色板卡片 -->
+        <section class="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-xs space-y-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold text-gray-900">皮肤调色盘（可扩展 ASCII 键）</h2>
+              <p class="text-xs text-gray-500 mt-0.5">选中色块后可在右侧点涂；Alt+左键吸色；支持修改颜色或新增更多色号</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button id="btn-reset-palette"
+                      class="px-2.5 py-1 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-medium transition cursor-pointer">
+                重置调色盘
+              </button>
+              <button id="btn-reset-frame"
+                      class="px-2.5 py-1 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-medium transition cursor-pointer">
+                重置当前帧
+              </button>
+            </div>
+          </div>
+
+          <div id="palette-grid" class="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            <!-- 由 JS 渲染色块 -->
+          </div>
+
+          <!-- 当前选中颜色编辑栏 -->
+          <div id="selected-color-editor" class="rounded-xl border border-gray-200/80 bg-gray-50/80 p-3 flex flex-wrap items-center gap-2.5 text-xs">
+            <span class="text-gray-500 font-medium">当前色号</span>
+            <span id="edit-key-badge" class="px-1.5 py-0.5 rounded bg-gray-900 text-white font-mono-code text-[11px]">H</span>
+            <input id="edit-color-picker" type="color" aria-label="修改当前颜色"
+                   class="w-7 h-7 rounded border border-gray-300 bg-white p-0.5 cursor-pointer" />
+            <input id="edit-color-hex" type="text" maxlength="7" placeholder="#RRGGBB" aria-label="当前颜色 Hex"
+                   class="w-20 px-2 py-1 rounded-lg border border-gray-200 bg-white font-mono-code text-[11px] uppercase focus:outline-none focus:border-gray-400" />
+            <input id="edit-color-name" type="text" maxlength="16" placeholder="颜色名称" aria-label="当前颜色名称"
+                   class="w-28 px-2 py-1 rounded-lg border border-gray-200 bg-white text-[11px] focus:outline-none focus:border-gray-400" />
+            <button id="btn-delete-color"
+                    class="ml-auto px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-medium transition cursor-pointer">
+              删除色号
+            </button>
+          </div>
+
+          <!-- 新增颜色 & 快捷预设色 -->
+          <div class="rounded-xl border border-dashed border-gray-300 bg-white p-3 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-gray-700 font-medium">新增颜色</span>
+              <input id="new-color-picker" type="color" value="#38BDF8" aria-label="新颜色选择器"
+                     class="w-7 h-7 rounded border border-gray-300 bg-white p-0.5 cursor-pointer" />
+              <input id="new-color-hex" type="text" maxlength="7" value="#38BDF8" placeholder="#RRGGBB" aria-label="新颜色 Hex"
+                     class="w-20 px-2 py-1 rounded-lg border border-gray-200 font-mono-code text-[11px] uppercase focus:outline-none focus:border-gray-400" />
+              <input id="new-color-key" type="text" maxlength="1" placeholder="键" title="单个 ASCII 字符（留空自动分配）" aria-label="新颜色 ASCII 键"
+                     class="w-10 px-2 py-1 rounded-lg border border-gray-200 font-mono-code text-[11px] text-center focus:outline-none focus:border-gray-400" />
+              <input id="new-color-name" type="text" maxlength="16" placeholder="名称（可选）" aria-label="新颜色名称"
+                     class="flex-1 min-w-[96px] px-2 py-1 rounded-lg border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+              <button id="btn-add-color"
+                      class="px-3 py-1.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-[11px] font-medium transition cursor-pointer">
+                + 添加到调色盘
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] text-gray-400 mr-1">快捷色：</span>
+              <div id="preset-swatches" class="flex flex-wrap items-center gap-1.5"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右侧：12x 放大镜与像素微调器 -->
+      <div class="lg:col-span-5">
+        <section class="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-xs h-full flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between mb-3.5">
+              <div>
+                <h2 class="text-sm font-semibold text-gray-900">12× 像素放大检视 & 微调</h2>
+                <p class="text-xs text-gray-500 mt-0.5">20×20 网格 · 左键绘制 · 右键橡皮擦</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button id="btn-grid-toggle"
+                        class="px-2.5 py-1 rounded-full bg-gray-900 text-white text-[11px] font-medium transition cursor-pointer">
+                  网格
+                </button>
+                <button id="btn-bg-toggle"
+                        class="px-2.5 py-1 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-medium transition cursor-pointer">
+                  纯黑底
+                </button>
+              </div>
+            </div>
+
+            <!-- 240x240 放大画布容器 -->
+            <div class="flex items-center justify-center py-3">
+              <div id="zoom-wrapper" class="relative rounded-xl overflow-hidden border border-gray-200 shadow-inner bg-black p-3">
+                <canvas id="zoom-canvas" width="240" height="240" class="pixelated block cursor-crosshair"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between text-[11px] text-gray-500">
+            <span id="hover-coord">坐标：—</span>
+            <span>修改后即时同步至顶部刘海与导出代码</span>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- 底部：导出 Rust / GPUI 像素矩阵代码 -->
+    <section class="bg-white rounded-2xl border border-gray-200/80 shadow-xs overflow-hidden">
+      <div class="px-5 py-3.5 flex items-center justify-between border-b border-gray-100">
+        <div class="flex items-center gap-2.5">
+          <h2 class="text-sm font-semibold text-gray-900">导出 Rust / GPUI 像素矩阵</h2>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 font-mono-code">20×20 &amp;[&amp;str; 20]</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btn-toggle-code"
+                  class="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium transition cursor-pointer">
+            展开代码
+          </button>
+          <button id="btn-copy-rust"
+                  class="px-3.5 py-1.5 rounded-full bg-gray-900 hover:bg-gray-800 text-white text-xs font-medium transition cursor-pointer">
+            复制 Rust 像素矩阵
+          </button>
+        </div>
+      </div>
+      <div id="code-container" class="hidden bg-gray-950 text-gray-200 p-4 overflow-x-auto max-h-72">
+        <pre id="rust-code-output" class="font-mono-code text-[11px] leading-relaxed"></pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================================
+    // 1. 可扩展调色盘（单字节 ASCII 键，高对比度，专为纯黑刘海优化）
+    // =========================================================================
+    const INITIAL_PALETTE = [
+      { key: '.', name: '透明/擦除', hex: null },
+      { key: 'O', name: '紫黑描边', hex: '#3F3C8C' },
+      { key: 'H', name: '紫蓝发色', hex: '#7B88F6' },
+      { key: 'L', name: '头发高光', hex: '#B8C2FF' },
+      { key: 'D', name: '发尾渐紫', hex: '#9A6BEA' },
+      { key: 'E', name: '粉红耳内', hex: '#F5A8C7' },
+      { key: 'W', name: '白绒/高光', hex: '#FFF5F8' },
+      { key: 'S', name: '暖桃肤色', hex: '#FFE4D4' },
+      { key: 'B', name: '脸颊腮红', hex: '#FF9EB5' },
+      { key: 'K', name: '睫毛/闭眼', hex: '#3B1D3B' },
+      { key: 'P', name: '左眼玫粉', hex: '#F0569E' },
+      { key: 'A', name: '粉瞳深色', hex: '#A8195E' },
+      { key: 'G', name: '右眼琥珀', hex: '#F5A623' },
+      { key: 'J', name: '金瞳深色', hex: '#B8650C' },
+      { key: 'Y', name: '金星/音符', hex: '#FFD166' },
+      { key: 'M', name: '张嘴口腔', hex: '#C2455A' },
+      { key: 'C', name: '青星/汗珠', hex: '#7DF9FF' },
+      { key: 'V', name: '紫星/Zzz', hex: '#D9A7FF' },
+      { key: 'R', name: '舌头/爱心', hex: '#FF7A9C' },
+      { key: 'N', name: '星空长袍', hex: '#2E2A6B' },
+      { key: 'U', name: '紫色腰封', hex: '#8B5CF6' }
+    ];
+
+    const PRESET_COLORS = [
+      { name: '纯白', hex: '#FFFFFF' },
+      { name: '奶白', hex: '#FEF3C7' },
+      { name: '浅灰', hex: '#CBD5E1' },
+      { name: '石板灰', hex: '#64748B' },
+      { name: '深炭灰', hex: '#334155' },
+      { name: '橘猫橙', hex: '#FB923C' },
+      { name: '焦糖棕', hex: '#A16207' },
+      { name: '浅咖', hex: '#D6B48C' },
+      { name: '樱花粉', hex: '#F9A8D4' },
+      { name: '莓果红', hex: '#F43F5E' },
+      { name: '珊瑚红', hex: '#FB7185' },
+      { name: '柠檬黄', hex: '#FDE047' },
+      { name: '薄荷绿', hex: '#4ADE80' },
+      { name: '翡翠绿', hex: '#10B981' },
+      { name: '天青蓝', hex: '#38BDF8' },
+      { name: '湖蓝', hex: '#0EA5E9' },
+      { name: '宝蓝', hex: '#3B82F6' },
+      { name: '丁香紫', hex: '#C084FC' }
+    ];
+
+    const AUTO_KEY_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+    let palette = INITIAL_PALETTE.map(p => ({ ...p }));
+    let COLOR_MAP = {};
+
+    function rebuildColorMap() {
+      COLOR_MAP = Object.fromEntries(palette.map(p => [p.key, p.hex]));
+    }
+
+    function normalizeHex(raw) {
+      if (typeof raw !== 'string') return null;
+      const s = raw.trim().replace(/^#/, '');
+      if (/^[0-9a-fA-F]{3}$/.test(s)) {
+        return '#' + s.split('').map(c => c + c).join('').toUpperCase();
+      }
+      if (/^[0-9a-fA-F]{6}$/.test(s)) {
+        return '#' + s.toUpperCase();
+      }
+      return null;
+    }
+
+    function isValidPaletteKey(ch) {
+      if (typeof ch !== 'string' || ch.length !== 1) return false;
+      const code = ch.charCodeAt(0);
+      // 仅允许可打印单字节 ASCII，排除 '.'（透明）、引号、反斜杠、空格
+      if (code < 33 || code > 126) return false;
+      if (ch === '.' || ch === '"' || ch === "'" || ch === '\\') return false;
+      return true;
+    }
+
+    function nextAvailableKey() {
+      const used = new Set(palette.map(p => p.key));
+      for (const ch of AUTO_KEY_POOL) {
+        if (!used.has(ch)) return ch;
+      }
+      return '';
+    }
+
+    rebuildColorMap();
+
+    // =========================================================================
+    // 2. 6 种状态 × 20x20 手工精修像素帧（每行严格 20 字符，共 20 行）
+    // =========================================================================
+    // 基础形象（参考原画：紫蓝猫耳+白绒、右弯呆毛、左粉右金异色瞳、
+    // 张嘴惊讶、腮红、右侧虹彩四角星发饰+垂坠小星、发尾渐变紫、星空露肩长袍）
+    const BASE_FRAME = [
+      '.........HHH........',
+      '........H...H.......',
+      '.OO.....H..L.....OO.',
+      '.OEO...OHHHHO...OEO.',
+      '.OEEO.OHLLLLHO.OEEO.',
+      '.OWEWOHLLHHLLHOWECO.',
+      'OOWWHHLHHHHHHLHHVWCO',
+      'OHHHLHHHLHHLHHHVWWWC',
+      'OHLHHHSHHLLHHSHHVWCO',
+      'OHHHHSSSHSSHSSSHHVHO',
+      'OHHHSKKKKSSKKKKSHHHO',
+      'OHHHSPWAPSSGWJGSHHYO',
+      'OHHDSPAAPSSGJJGSDHHO',
+      'ODHDSSPPSSSSYGSSDCDO',
+      'ODHDSBBSSMMSSBBSDHDO',
+      '.ODDHSSSSRRSSSSHDDY.',
+      '.ODDDHSSSSSSSSHDDDO.',
+      '.ODDDH...SS...HDDDO.',
+      'ODDSSSSNNNNNNSSSSDDO',
+      'ODNWSSNNNYYNNNSSWNDO'
+    ];
+
+    // 在基础帧上按 [行, 列, 字符串] 打补丁，保证每行严格 20 字符
+    function patchFrame(base, patches) {
+      const f = base.slice();
+      patches.forEach(([y, x, s]) => {
+        f[y] = (f[y].slice(0, x) + s + f[y].slice(x + s.length)).slice(0, 20);
+      });
+      return f;
+    }
+
+    // ---- 可复用部件补丁 ----
+    // 呆毛向左晃
+    const AHOGE_LEFT = [
+      [0, 7, '.HHH...'],
+      [1, 7, 'H...H..'],
+      [2, 7, '.L..H..']
+    ];
+    // 四角星发饰虹彩闪烁（青/紫互换 + 金色星芯）
+    const STAR_TWINKLE = [
+      [5, 17, 'V'], [6, 16, 'CWV'], [7, 15, 'CWYWV'], [8, 16, 'CWV'], [9, 17, 'C'],
+      [11, 18, 'H'], [12, 18, 'Y'], [13, 17, 'H'], [14, 17, 'C'], [15, 18, 'O'], [16, 18, 'Y']
+    ];
+    // 闭眼（一条弧线）
+    const EYES_CLOSED = [
+      [10, 4, 'SSSSSSSSSSSS'],
+      [11, 4, 'SKSSKSSKSSKS'],
+      [12, 4, 'SSKKSSSSKKSS'],
+      [13, 4, 'SSSSSSSSSSSS']
+    ];
+    // ^ ^ 弯月笑眼
+    const EYES_HAPPY = [
+      [10, 4, 'SSSSSSSSSSSS'],
+      [11, 4, 'SSKKSSSSKKSS'],
+      [12, 4, 'SKSSKSSKSSKS'],
+      [13, 4, 'SSSSSSSSSSSS']
+    ];
+    // > < 委屈眼
+    const EYES_XX = [
+      [10, 4, 'SSSSSSSSSSSS'],
+      [11, 4, 'SKKSSSSSSKKS'],
+      [12, 4, 'SSSKKSSKKSSS'],
+      [13, 4, 'SKKSSSSSSKKS']
+    ];
+    // 星星眼（期待吃文件）
+    const EYES_SPARKLE = [
+      [11, 5, 'PWWP'], [12, 5, 'PWWP'], [13, 5, 'SPAS'],
+      [11, 11, 'GWWG'], [12, 11, 'GWWG'], [13, 11, 'SJGS']
+    ];
+    // 嘴型
+    const MOUTH_SMILE  = [[14, 8, 'SMMS'], [15, 8, 'SSSS']];
+    const MOUTH_OPEN_S = [[14, 8, 'SMMS'], [15, 8, 'SRRS']];
+    const MOUTH_BIG    = [[14, 8, 'MMMM'], [15, 8, 'MRRM'], [16, 9, 'MM']];
+    const MOUTH_SMALL  = [[14, 8, 'SSSS'], [15, 8, 'SMMS']];
+    const MOUTH_WAVY   = [[14, 8, 'SSSS'], [15, 8, 'MSSM'], [14, 9, 'MM']];
+    const MOUTH_SLEEP  = [[14, 8, 'SSSS'], [15, 8, 'SSMS']];
+
+    const F = (...patchGroups) => patchFrame(BASE_FRAME, patchGroups.flat());
+
+    const INITIAL_STATES = {
+      idle: {
+        label: '待机 / 眨眼',
+        icon: '✨',
+        desc: '自然眨眼 · 呆毛微晃 · 星饰闪烁',
+        telemetry: 'CPU 24% · RAM 58%',
+        interval: 650,
+        frames: [
+          F(),                                // 正常待机（呆毛右弯 · 粉金异色瞳 · 惊讶小嘴）
+          F(AHOGE_LEFT, STAR_TWINKLE),        // 呆毛左晃 + 四角星虹彩闪烁
+          F(EYES_CLOSED)                      // 自然眨眼
+        ]
+      },
+      happy: {
+        label: '摸头开心',
+        icon: '💖',
+        desc: '弯月笑眼 ^ ^ · 冒小爱心',
+        telemetry: '好感度 +1 ♥',
+        interval: 340,
+        frames: [
+          F(EYES_HAPPY, MOUTH_OPEN_S, [[0, 3, 'R.R'], [1, 3, 'RRR'], [2, 4, 'R']]),
+          F(AHOGE_LEFT, STAR_TWINKLE, EYES_HAPPY, MOUTH_SMILE, [[0, 14, 'R.R'], [1, 14, 'RRR'], [2, 15, 'R']])
+        ]
+      },
+      drag: {
+        label: '吃文件嗷呜',
+        icon: '📂',
+        desc: '星星眼 · 张大嘴期待吃文件',
+        telemetry: '松手存入文件黑洞',
+        interval: 300,
+        frames: [
+          F(EYES_SPARKLE, MOUTH_BIG),
+          F(AHOGE_LEFT, STAR_TWINKLE, EYES_SPARKLE, MOUTH_OPEN_S)
+        ]
+      },
+      music: {
+        label: '听歌律动',
+        icon: '🎵',
+        desc: '4fps 轻快律动 · 音符飘动',
+        telemetry: '正在播放音乐 ♪',
+        interval: 260,
+        frames: [
+          F(MOUTH_OPEN_S, [[0, 4, 'YY'], [1, 4, 'Y'], [2, 3, 'YY']]),
+          F(AHOGE_LEFT, STAR_TWINKLE, EYES_HAPPY, MOUTH_SMILE, [[0, 15, 'YY'], [1, 15, 'Y'], [2, 14, 'YY']])
+        ]
+      },
+      overload: {
+        label: 'CPU 飙高',
+        icon: '💦',
+        desc: '委屈 > < 眼 · 滴落冷汗',
+        telemetry: 'CPU 92% · RAM 86%',
+        interval: 320,
+        frames: [
+          F(EYES_XX, MOUTH_WAVY, [[8, 3, 'C'], [9, 3, 'C'], [10, 3, 'W']]),
+          F(AHOGE_LEFT, STAR_TWINKLE, EYES_XX, MOUTH_WAVY, [[9, 3, 'C'], [10, 3, 'C'], [11, 3, 'W']])
+        ]
+      },
+      sleep: {
+        label: '闲置睡觉',
+        icon: '💤',
+        desc: '闭眼呼吸 · 飘出 Zzz',
+        telemetry: '已闲置 5 分钟 · 休眠中',
+        interval: 850,
+        frames: [
+          F(EYES_CLOSED, MOUTH_SLEEP, [[0, 3, 'VVV'], [1, 4, 'V'], [2, 3, 'VVV']]),
+          F(AHOGE_LEFT, EYES_CLOSED, MOUTH_SLEEP, [[0, 14, 'VVV'], [1, 15, 'V'], [2, 14, 'VVV']])
+        ]
+      }
+    };
+
+    // 深拷贝一份可编辑状态数据
+    const stateData = JSON.parse(JSON.stringify(INITIAL_STATES));
+
+    // =========================================================================
+    // 3. 应用状态管理
+    // =========================================================================
+    let currentState = 'idle';
+    let currentFrameIdx = 0;
+    let isPlaying = true;
+    let showGrid = true;
+    let darkZoomBg = true;
+    let selectedColorKey = 'H';
+    let isDrawing = false;
+    let drawErase = false;
+    let simDragActive = false;
+    let prevStateBeforeTemp = null;
+    let tempTimer = null;
+    let animTimer = null;
+    let idleTickCount = 0;
+
+    // DOM 引用
+    const notchCanvas = document.getElementById('notch-canvas');
+    const notchCtx = notchCanvas.getContext('2d');
+    const zoomCanvas = document.getElementById('zoom-canvas');
+    const zoomCtx = zoomCanvas.getContext('2d');
+    const zoomWrapper = document.getElementById('zoom-wrapper');
+    const notchPetWrap = document.getElementById('notch-pet-wrap');
+    const telemetryText = document.getElementById('telemetry-text');
+    const statusBadge = document.getElementById('status-badge');
+    const stateDesc = document.getElementById('state-desc');
+    const rustCodeOutput = document.getElementById('rust-code-output');
+
+    // =========================================================================
+    // 4. 渲染函数（1:1 刘海画布 + 12x 放大画布）
+    // =========================================================================
+    function getActiveFrame() {
+      const frames = stateData[currentState].frames;
+      const idx = currentFrameIdx % frames.length;
+      return frames[idx];
+    }
+
+    function renderAll() {
+      const frame = getActiveFrame();
+
+      // 1) 渲染 1:1 20x20 刘海画布
+      notchCtx.clearRect(0, 0, 20, 20);
+      for (let y = 0; y < 20; y++) {
+        const row = frame[y] || '';
+        for (let x = 0; x < 20; x++) {
+          const ch = row[x] || '.';
+          const hex = COLOR_MAP[ch];
+          if (hex) {
+            notchCtx.fillStyle = hex;
+            notchCtx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+
+      // 2) 渲染 12x 240x240 放大画布
+      const scale = 12;
+      zoomCtx.clearRect(0, 0, 240, 240);
+      for (let y = 0; y < 20; y++) {
+        const row = frame[y] || '';
+        for (let x = 0; x < 20; x++) {
+          const ch = row[x] || '.';
+          const hex = COLOR_MAP[ch];
+          if (hex) {
+            zoomCtx.fillStyle = hex;
+            zoomCtx.fillRect(x * scale, y * scale, scale, scale);
+          }
+        }
+      }
+
+      // 绘制可选像素网格
+      if (showGrid) {
+        zoomCtx.strokeStyle = darkZoomBg ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+        zoomCtx.lineWidth = 1;
+        zoomCtx.beginPath();
+        for (let i = 0; i <= 20; i++) {
+          const pos = i * scale + 0.5;
+          zoomCtx.moveTo(pos, 0);
+          zoomCtx.lineTo(pos, 240);
+          zoomCtx.moveTo(0, pos);
+          zoomCtx.lineTo(240, pos);
+        }
+        zoomCtx.stroke();
+      }
+
+      updateFramePills();
+      updateRustExport();
+    }
+
+    // =========================================================================
+    // 5. 动画循环控制
+    // =========================================================================
+    function restartAnimLoop() {
+      if (animTimer) clearInterval(animTimer);
+      if (!isPlaying) return;
+
+      const cfg = stateData[currentState];
+      animTimer = setInterval(() => {
+        const total = cfg.frames.length;
+        if (currentState === 'idle' && total === 3) {
+          idleTickCount++;
+          // 默认 3 帧待机时保留自然眨眼节奏（每 4 拍眨眼一次）
+          currentFrameIdx = (idleTickCount % 4 === 0) ? 2 : (idleTickCount % 2);
+        } else {
+          currentFrameIdx = (currentFrameIdx + 1) % total;
+        }
+        renderAll();
+      }, cfg.interval);
+    }
+
+    function setState(newState, isTemporary = false) {
+      if (!isTemporary && tempTimer) {
+        clearTimeout(tempTimer);
+        tempTimer = null;
+      }
+      currentState = newState;
+      currentFrameIdx = 0;
+      idleTickCount = 0;
+
+      const cfg = stateData[currentState];
+      statusBadge.textContent = `当前状态：${cfg.label}`;
+      stateDesc.textContent = cfg.desc;
+      telemetryText.textContent = cfg.telemetry;
+
+      renderStateButtons();
+      renderAll();
+      restartAnimLoop();
+    }
+
+    // =========================================================================
+    // 6. UI 构建：状态按钮、帧指示、调色板
+    // =========================================================================
+    function renderStateButtons() {
+      const container = document.getElementById('state-buttons');
+      container.innerHTML = '';
+      Object.entries(stateData).forEach(([key, cfg]) => {
+        const active = key === currentState;
+        const btn = document.createElement('button');
+        btn.className = active
+          ? 'flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-900 text-white text-xs font-medium shadow-xs transition cursor-pointer'
+          : 'flex items-center gap-2 px-3 py-2 rounded-xl bg-gray-50 hover:bg-gray-100 text-gray-700 border border-gray-200/70 text-xs font-medium transition cursor-pointer';
+        btn.innerHTML = `<span>${cfg.icon}</span><span>${cfg.label}</span><span class="ml-auto text-[10px] font-mono-code ${active ? 'text-white/60' : 'text-gray-400'}">${cfg.frames.length}帧</span>`;
+        btn.onclick = () => {
+          simDragActive = (key === 'drag');
+          updateDragBtnUI();
+          setState(key);
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    const MIN_FRAMES_PER_STATE = 2;
+    const MAX_FRAMES_PER_STATE = 32;
+
+    function createBlankFrame() {
+      return Array.from({ length: 20 }, () => '.'.repeat(20));
+    }
+
+    function pauseForFrameEdit() {
+      if (isPlaying) {
+        isPlaying = false;
+        document.getElementById('btn-play-toggle').textContent = '▶ 播放动画';
+        if (animTimer) clearInterval(animTimer);
+      }
+    }
+
+    function updateFramePills() {
+      const container = document.getElementById('frame-pills');
+      const frames = stateData[currentState].frames;
+      const total = frames.length;
+      if (currentFrameIdx >= total) currentFrameIdx = total - 1;
+      if (currentFrameIdx < 0) currentFrameIdx = 0;
+
+      container.innerHTML = '';
+      for (let i = 0; i < total; i++) {
+        const active = i === currentFrameIdx;
+        const btn = document.createElement('button');
+        btn.textContent = `F${i + 1}`;
+        btn.className = active
+          ? 'px-2 py-0.5 rounded-md bg-gray-900 text-white font-mono-code text-[11px] cursor-pointer'
+          : 'px-2 py-0.5 rounded-md bg-gray-100 hover:bg-gray-200 text-gray-600 font-mono-code text-[11px] cursor-pointer';
+        btn.onclick = () => {
+          pauseForFrameEdit();
+          currentFrameIdx = i;
+          renderAll();
+        };
+        container.appendChild(btn);
+      }
+
+      const countInput = document.getElementById('frame-count-input');
+      const delBtn = document.getElementById('btn-del-frame');
+      const hint = document.getElementById('frame-count-hint');
+      if (countInput && document.activeElement !== countInput) {
+        countInput.value = String(total);
+      }
+      const canDelete = total > MIN_FRAMES_PER_STATE;
+      if (delBtn) {
+        delBtn.disabled = !canDelete;
+        delBtn.classList.toggle('opacity-40', !canDelete);
+        delBtn.classList.toggle('cursor-not-allowed', !canDelete);
+      }
+      if (hint) {
+        hint.textContent = `共 ${total} 帧（最少 ${MIN_FRAMES_PER_STATE} 帧）`;
+      }
+    }
+
+    function bindFrameManagerEvents() {
+      const countInput = document.getElementById('frame-count-input');
+      const applyBtn = document.getElementById('btn-apply-frame-count');
+      const dupBtn = document.getElementById('btn-dup-frame');
+      const addBlankBtn = document.getElementById('btn-add-blank-frame');
+      const delBtn = document.getElementById('btn-del-frame');
+
+      const applyCount = () => {
+        const parsed = parseInt(countInput.value, 10);
+        if (!Number.isFinite(parsed) || parsed < MIN_FRAMES_PER_STATE) {
+          countInput.value = String(stateData[currentState].frames.length);
+          showToast(`每种状态最少需要 ${MIN_FRAMES_PER_STATE} 帧`);
+          return;
+        }
+        const target = Math.min(MAX_FRAMES_PER_STATE, parsed);
+        const frames = stateData[currentState].frames;
+        if (target === frames.length) {
+          countInput.value = String(target);
+          return;
+        }
+        pauseForFrameEdit();
+        if (target > frames.length) {
+          const template = frames[frames.length - 1];
+          while (frames.length < target) {
+            frames.push([...template]);
+          }
+          currentFrameIdx = frames.length - 1;
+          showToast(`已扩展至 ${target} 帧（新帧复制自末帧）`);
+        } else {
+          frames.length = target;
+          if (currentFrameIdx >= target) currentFrameIdx = target - 1;
+          showToast(`已调整为 ${target} 帧`);
+        }
+        countInput.value = String(target);
+        renderStateButtons();
+        renderAll();
+      };
+
+      applyBtn.addEventListener('click', applyCount);
+      countInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') applyCount();
+      });
+
+      dupBtn.addEventListener('click', () => {
+        const frames = stateData[currentState].frames;
+        if (frames.length >= MAX_FRAMES_PER_STATE) {
+          showToast(`最多支持 ${MAX_FRAMES_PER_STATE} 帧`);
+          return;
+        }
+        pauseForFrameEdit();
+        const insertAt = currentFrameIdx + 1;
+        frames.splice(insertAt, 0, [...frames[currentFrameIdx]]);
+        currentFrameIdx = insertAt;
+        renderStateButtons();
+        renderAll();
+        showToast(`已复制为 F${insertAt + 1}（共 ${frames.length} 帧）`);
+      });
+
+      addBlankBtn.addEventListener('click', () => {
+        const frames = stateData[currentState].frames;
+        if (frames.length >= MAX_FRAMES_PER_STATE) {
+          showToast(`最多支持 ${MAX_FRAMES_PER_STATE} 帧`);
+          return;
+        }
+        pauseForFrameEdit();
+        frames.push(createBlankFrame());
+        currentFrameIdx = frames.length - 1;
+        renderStateButtons();
+        renderAll();
+        showToast(`已新增空白帧 F${currentFrameIdx + 1}（共 ${frames.length} 帧）`);
+      });
+
+      delBtn.addEventListener('click', () => {
+        const frames = stateData[currentState].frames;
+        if (frames.length <= MIN_FRAMES_PER_STATE) {
+          showToast(`每种状态最少需要 ${MIN_FRAMES_PER_STATE} 帧，无法继续删除`);
+          return;
+        }
+        pauseForFrameEdit();
+        const removedNum = currentFrameIdx + 1;
+        frames.splice(currentFrameIdx, 1);
+        if (currentFrameIdx >= frames.length) currentFrameIdx = frames.length - 1;
+        renderStateButtons();
+        renderAll();
+        showToast(`已删除 F${removedNum}（共 ${frames.length} 帧）`);
+      });
+    }
+
+    function renderPalette(syncEditor = true) {
+      const grid = document.getElementById('palette-grid');
+      grid.innerHTML = '';
+      palette.forEach(item => {
+        const active = item.key === selectedColorKey;
+        const btn = document.createElement('button');
+        btn.className = active
+          ? 'flex items-center gap-1.5 p-1.5 rounded-lg border-2 border-gray-900 bg-gray-50 text-left transition cursor-pointer'
+          : 'flex items-center gap-1.5 p-1.5 rounded-lg border border-gray-200 hover:border-gray-300 bg-white text-left transition cursor-pointer';
+
+        const swatchStyle = item.hex
+          ? `background-color: ${item.hex};`
+          : 'background: repeating-conic-gradient(#d1d5db 0% 25%, #fff 0% 50%) 50% / 8px 8px;';
+
+        btn.title = item.hex ? `[${item.key}] ${item.name} (${item.hex})` : `[${item.key}] ${item.name}`;
+
+        const swatch = document.createElement('span');
+        swatch.className = 'w-4 h-4 rounded-sm shrink-0 border border-black/15';
+        swatch.setAttribute('style', swatchStyle);
+
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'font-mono-code text-[10px] px-1 rounded bg-gray-100 text-gray-500 shrink-0';
+        keyBadge.textContent = item.key;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'text-[11px] text-gray-700 truncate font-medium';
+        nameSpan.textContent = item.name;
+
+        btn.append(swatch, keyBadge, nameSpan);
+        btn.onclick = () => {
+          selectedColorKey = item.key;
+          renderPalette();
+        };
+        grid.appendChild(btn);
+      });
+      if (syncEditor) syncSelectedColorEditor();
+    }
+
+    function syncSelectedColorEditor() {
+      const item = palette.find(p => p.key === selectedColorKey) || palette[0];
+      const badge = document.getElementById('edit-key-badge');
+      const picker = document.getElementById('edit-color-picker');
+      const hexInput = document.getElementById('edit-color-hex');
+      const nameInput = document.getElementById('edit-color-name');
+      const delBtn = document.getElementById('btn-delete-color');
+      const isTransparent = !item || item.hex === null;
+
+      badge.textContent = item ? item.key : '.';
+      picker.disabled = isTransparent;
+      hexInput.disabled = isTransparent;
+      nameInput.disabled = isTransparent;
+      delBtn.disabled = isTransparent;
+      delBtn.classList.toggle('opacity-40', isTransparent);
+      delBtn.classList.toggle('cursor-not-allowed', isTransparent);
+
+      if (isTransparent) {
+        picker.value = '#FFFFFF';
+        hexInput.value = '透明';
+        nameInput.value = '透明/擦除';
+      } else {
+        picker.value = item.hex;
+        hexInput.value = item.hex;
+        nameInput.value = item.name;
+      }
+    }
+
+    function renderPresetSwatches() {
+      const container = document.getElementById('preset-swatches');
+      container.innerHTML = '';
+      PRESET_COLORS.forEach(preset => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.title = `${preset.name} ${preset.hex}（点击填入新增颜色）`;
+        btn.className = 'w-5 h-5 rounded-md border border-black/15 hover:scale-110 transition cursor-pointer';
+        btn.style.backgroundColor = preset.hex;
+        btn.onclick = () => {
+          document.getElementById('new-color-picker').value = preset.hex;
+          document.getElementById('new-color-hex').value = preset.hex;
+          const nameInput = document.getElementById('new-color-name');
+          if (!nameInput.value.trim()) {
+            nameInput.value = preset.name;
+          }
+        };
+        container.appendChild(btn);
+      });
+    }
+
+    function bindPaletteEditorEvents() {
+      const editPicker = document.getElementById('edit-color-picker');
+      const editHex = document.getElementById('edit-color-hex');
+      const editName = document.getElementById('edit-color-name');
+      const delBtn = document.getElementById('btn-delete-color');
+      const newPicker = document.getElementById('new-color-picker');
+      const newHex = document.getElementById('new-color-hex');
+      const newKey = document.getElementById('new-color-key');
+      const newName = document.getElementById('new-color-name');
+      const addBtn = document.getElementById('btn-add-color');
+      const resetPaletteBtn = document.getElementById('btn-reset-palette');
+
+      const applyEditHex = (val, syncHexInput = true) => {
+        const item = palette.find(p => p.key === selectedColorKey);
+        const norm = normalizeHex(val);
+        if (!item || item.hex === null || !norm) return;
+        item.hex = norm;
+        if (editPicker.value.toUpperCase() !== norm) editPicker.value = norm;
+        if (syncHexInput && editHex.value.toUpperCase() !== norm) editHex.value = norm;
+        rebuildColorMap();
+        renderPalette(false);
+        renderAll();
+      };
+
+      editPicker.addEventListener('input', (e) => applyEditHex(e.target.value, true));
+      editHex.addEventListener('change', (e) => {
+        const norm = normalizeHex(e.target.value);
+        if (!norm) {
+          syncSelectedColorEditor();
+          showToast('请输入有效的 #RRGGBB 色值');
+          return;
+        }
+        applyEditHex(norm, true);
+      });
+      editName.addEventListener('input', (e) => {
+        const item = palette.find(p => p.key === selectedColorKey);
+        if (!item || item.hex === null) return;
+        item.name = e.target.value.trim() || item.hex;
+        renderPalette(false);
+        updateRustExport();
+      });
+
+      delBtn.addEventListener('click', () => {
+        const idx = palette.findIndex(p => p.key === selectedColorKey);
+        if (idx <= 0) return;
+        const removed = palette[idx];
+        palette.splice(idx, 1);
+        Object.values(stateData).forEach(cfg => {
+          cfg.frames = cfg.frames.map(frame =>
+            frame.map(row => row.replaceAll(removed.key, '.'))
+          );
+        });
+        selectedColorKey = palette[Math.min(idx, palette.length - 1)].key;
+        rebuildColorMap();
+        renderPalette();
+        renderAll();
+        showToast(`已删除色号 [${removed.key}] ${removed.name}`);
+      });
+
+      newPicker.addEventListener('input', (e) => {
+        newHex.value = e.target.value.toUpperCase();
+      });
+      newHex.addEventListener('input', (e) => {
+        const norm = normalizeHex(e.target.value);
+        if (norm) newPicker.value = norm;
+      });
+
+      addBtn.addEventListener('click', () => {
+        const norm = normalizeHex(newHex.value || newPicker.value);
+        if (!norm) {
+          showToast('请输入有效的 #RRGGBB 色值');
+          return;
+        }
+        let key = newKey.value.trim();
+        if (!key) {
+          key = nextAvailableKey();
+          if (!key) {
+            showToast('可用 ASCII 键位已满');
+            return;
+          }
+        } else if (!isValidPaletteKey(key)) {
+          showToast('键必须是单个可打印 ASCII 字符，不能为 . 引号或反斜杠');
+          return;
+        } else if (palette.some(p => p.key === key)) {
+          showToast(`键位 [${key}] 已存在，请换一个`);
+          return;
+        }
+
+        const name = newName.value.trim() || norm;
+        palette.push({ key, name, hex: norm });
+        selectedColorKey = key;
+        newKey.value = '';
+        newName.value = '';
+        rebuildColorMap();
+        renderPalette();
+        renderAll();
+        showToast(`已添加 [${key}] ${name} (${norm})`);
+      });
+
+      resetPaletteBtn.addEventListener('click', () => {
+        palette = INITIAL_PALETTE.map(p => ({ ...p }));
+        if (!palette.some(p => p.key === selectedColorKey)) {
+          selectedColorKey = 'H';
+        }
+        rebuildColorMap();
+        renderPalette();
+        renderAll();
+        showToast('已重置调色盘');
+      });
+    }
+
+    // =========================================================================
+    // 7. 放大画布交互绘制（支持左键涂色、右键擦除）
+    // =========================================================================
+    function paintAtEvent(e, forceErase = false) {
+      const rect = zoomCanvas.getBoundingClientRect();
+      const x = Math.floor(((e.clientX - rect.left) / rect.width) * 20);
+      const y = Math.floor(((e.clientY - rect.top) / rect.height) * 20);
+      if (x < 0 || x >= 20 || y < 0 || y >= 20) return;
+
+      const frames = stateData[currentState].frames;
+      const idx = currentFrameIdx % frames.length;
+      const row = frames[idx][y];
+      const ch = forceErase ? '.' : selectedColorKey;
+      if (row[x] === ch) return;
+
+      frames[idx][y] = row.substring(0, x) + ch + row.substring(x + 1);
+      renderAll();
+    }
+
+    zoomCanvas.addEventListener('contextmenu', e => e.preventDefault());
+    zoomCanvas.addEventListener('mousedown', e => {
+      if (e.button === 0 && e.altKey) {
+        const rect = zoomCanvas.getBoundingClientRect();
+        const x = Math.floor(((e.clientX - rect.left) / rect.width) * 20);
+        const y = Math.floor(((e.clientY - rect.top) / rect.height) * 20);
+        if (x >= 0 && x < 20 && y >= 0 && y < 20) {
+          const picked = getActiveFrame()[y]?.[x] || '.';
+          if (palette.some(p => p.key === picked)) {
+            selectedColorKey = picked;
+            renderPalette();
+            showToast(`已吸取色号 [${picked}]`);
+          }
+        }
+        return;
+      }
+      isDrawing = true;
+      drawErase = (e.button === 2);
+      // 编辑时自动暂停动画方便微调
+      if (isPlaying) {
+        isPlaying = false;
+        document.getElementById('btn-play-toggle').textContent = '▶ 播放动画';
+        if (animTimer) clearInterval(animTimer);
+      }
+      paintAtEvent(e, drawErase);
+    });
+    window.addEventListener('mouseup', () => { isDrawing = false; });
+    zoomCanvas.addEventListener('mousemove', e => {
+      const rect = zoomCanvas.getBoundingClientRect();
+      const x = Math.floor(((e.clientX - rect.left) / rect.width) * 20);
+      const y = Math.floor(((e.clientY - rect.top) / rect.height) * 20);
+      document.getElementById('hover-coord').textContent =
+        (x >= 0 && x < 20 && y >= 0 && y < 20) ? `坐标：(${x}, ${y})` : '坐标：—';
+      if (isDrawing) paintAtEvent(e, drawErase);
+    });
+    zoomCanvas.addEventListener('mouseleave', () => {
+      document.getElementById('hover-coord').textContent = '坐标：—';
+    });
+
+    // =========================================================================
+    // 8. 顶部刘海互动：点击摸头、尺寸切换、模拟拖入文件
+    // =========================================================================
+    notchPetWrap.addEventListener('click', () => {
+      notchPetWrap.classList.remove('animate-pet-bounce');
+      void notchPetWrap.offsetWidth; // 强制重排以重播弹跳动画
+      notchPetWrap.classList.add('animate-pet-bounce');
+
+      if (currentState !== 'happy') {
+        prevStateBeforeTemp = currentState;
+      }
+      setState('happy', true);
+      if (tempTimer) clearTimeout(tempTimer);
+      tempTimer = setTimeout(() => {
+        if (prevStateBeforeTemp) {
+          setState(prevStateBeforeTemp);
+          prevStateBeforeTemp = null;
+        }
+      }, 2000);
+    });
+
+    document.querySelectorAll('.size-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const px = btn.dataset.size;
+        notchCanvas.style.width = `${px}px`;
+        notchCanvas.style.height = `${px}px`;
+        const notchBar = document.getElementById('notch-bar');
+        notchBar.style.height = `${Math.max(34, Number(px) + 14)}px`;
+
+        document.querySelectorAll('.size-btn').forEach(b => {
+          b.className = 'size-btn px-2.5 py-0.5 rounded-full font-medium text-gray-600 hover:text-gray-900 transition';
+        });
+        btn.className = 'size-btn px-2.5 py-0.5 rounded-full font-medium bg-gray-900 text-white transition';
+      });
+    });
+
+    function updateDragBtnUI() {
+      const btn = document.getElementById('btn-sim-drag');
+      const bh = document.getElementById('notch-blackhole');
+      const count = document.getElementById('blackhole-count');
+      if (simDragActive) {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-900 text-white border border-gray-900 font-medium shadow-xs transition cursor-pointer';
+        bh.classList.add('text-sky-400');
+        count.textContent = '+1';
+      } else {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-gray-200/90 text-gray-700 hover:bg-gray-50 hover:border-gray-300 font-medium shadow-xs transition cursor-pointer';
+        bh.classList.remove('text-sky-400');
+        count.textContent = '0';
+      }
+    }
+
+    document.getElementById('btn-sim-drag').addEventListener('click', () => {
+      simDragActive = !simDragActive;
+      updateDragBtnUI();
+      setState(simDragActive ? 'drag' : 'idle');
+    });
+
+    // 播放/暂停、网格、背景、重置当前帧
+    document.getElementById('btn-play-toggle').addEventListener('click', (e) => {
+      isPlaying = !isPlaying;
+      e.target.textContent = isPlaying ? '⏸ 暂停动画' : '▶ 播放动画';
+      restartAnimLoop();
+    });
+
+    document.getElementById('btn-grid-toggle').addEventListener('click', (e) => {
+      showGrid = !showGrid;
+      e.target.className = showGrid
+        ? 'px-2.5 py-1 rounded-full bg-gray-900 text-white text-[11px] font-medium transition cursor-pointer'
+        : 'px-2.5 py-1 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-medium transition cursor-pointer';
+      renderAll();
+    });
+
+    document.getElementById('btn-bg-toggle').addEventListener('click', (e) => {
+      darkZoomBg = !darkZoomBg;
+      if (darkZoomBg) {
+        zoomWrapper.classList.remove('checker-bg');
+        zoomWrapper.classList.add('bg-black');
+        e.target.textContent = '纯黑底';
+      } else {
+        zoomWrapper.classList.remove('bg-black');
+        zoomWrapper.classList.add('checker-bg');
+        e.target.textContent = '棋盘格';
+      }
+      renderAll();
+    });
+
+    document.getElementById('btn-reset-frame').addEventListener('click', () => {
+      const frames = stateData[currentState].frames;
+      const idx = currentFrameIdx % frames.length;
+      const initFrames = INITIAL_STATES[currentState].frames;
+      if (idx < initFrames.length) {
+        frames[idx] = [...initFrames[idx]];
+        showToast(`已重置 F${idx + 1}`);
+      } else {
+        frames[idx] = createBlankFrame();
+        showToast(`已清空新增帧 F${idx + 1}`);
+      }
+      renderAll();
+    });
+
+    // =========================================================================
+    // 9. Rust / GPUI 像素矩阵导出与复制
+    // =========================================================================
+    function generateRustCode() {
+      let out = `// WinNotch 像素萌宠皮肤 (20x20)\n`;
+      out += `pub fn palette_color(ch: u8) -> Option<u32> {\n    match ch {\n`;
+      palette.filter(p => p.hex && isValidPaletteKey(p.key)).forEach(p => {
+        const cleanHex = normalizeHex(p.hex) || '#FFFFFF';
+        const safeComment = String(p.name || '').replace(/[\r\n]+/g, ' ').trim();
+        out += `        b'${p.key}' => Some(0x${cleanHex.slice(1)}), // ${safeComment}\n`;
+      });
+      out += `        _ => None,\n    }\n}\n\n`;
+
+      Object.entries(stateData).forEach(([key, cfg]) => {
+        const constName = `FRAMES_${key.toUpperCase()}`;
+        out += `pub const ${constName}: &[&[&str; 20]] = &[\n`;
+        cfg.frames.forEach(frame => {
+          out += `    &[\n`;
+          frame.forEach(row => {
+            out += `        "${row}",\n`;
+          });
+          out += `    ],\n`;
+        });
+        out += `];\n\n`;
+      });
+      return out.trim();
+    }
+
+    function updateRustExport() {
+      rustCodeOutput.textContent = generateRustCode();
+    }
+
+    document.getElementById('btn-toggle-code').addEventListener('click', (e) => {
+      const box = document.getElementById('code-container');
+      const isHidden = box.classList.toggle('hidden');
+      e.target.textContent = isHidden ? '展开代码' : '收起代码';
+    });
+
+    document.getElementById('btn-copy-rust').addEventListener('click', () => {
+      const code = generateRustCode();
+      const fallbackCopy = () => {
+        const textarea = document.createElement('textarea');
+        textarea.value = code;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+          document.execCommand('copy');
+          showToast('已复制 Rust 像素矩阵代码！');
+        } catch (err) {
+          showToast('复制失败，请手动展开复制');
+        }
+        document.body.removeChild(textarea);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code)
+          .then(() => showToast('已复制 Rust 像素矩阵代码！'))
+          .catch(fallbackCopy);
+      } else {
+        fallbackCopy();
+      }
+    });
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('opacity-0', 'translate-y-2');
+      toast.classList.add('opacity-100', 'translate-y-0');
+      setTimeout(() => {
+        toast.classList.remove('opacity-100', 'translate-y-0');
+        toast.classList.add('opacity-0', 'translate-y-2');
+      }, 1800);
+    }
+
+    // 实时时钟更新
+    function updateClock() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      document.getElementById('notch-clock').textContent = `${hh}:${mm}`;
+    }
+    updateClock();
+    setInterval(updateClock, 15000);
+
+    // 初始化启动
+    renderPresetSwatches();
+    bindFrameManagerEvents();
+    bindPaletteEditorEvents();
+    renderPalette();
+    setState('idle');
+  </script>
+</body>
+</html>
