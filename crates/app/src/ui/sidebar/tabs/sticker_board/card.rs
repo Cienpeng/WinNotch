@@ -53,10 +53,15 @@ pub(super) fn render_sticker_card(
     let muted = cx.theme().muted_foreground;
     let danger = cx.theme().danger;
     let badge_bg = if is_dark {
-        cx.theme().background.opacity(0.82)
+        cx.theme().background.opacity(0.90)
     } else {
-        cx.theme().background.opacity(0.92)
+        cx.theme().background.opacity(0.95)
     };
+    let badge_border = cx.theme().border.opacity(0.75);
+    let badge_hover_bg = badge_bg.blend(danger.opacity(if is_dark { 0.28 } else { 0.16 }));
+    let badge_active_bg = badge_bg.blend(danger.opacity(if is_dark { 0.38 } else { 0.26 }));
+    let badge_hover_border = danger.opacity(if is_dark { 0.48 } else { 0.38 });
+    let badge_active_border = danger.opacity(0.55);
     let tooltip_label =
         SharedString::from(format!("{} · {}", item.label(), item.resolution_label()));
 
@@ -87,6 +92,8 @@ pub(super) fn render_sticker_card(
         .h(px(22.0))
         .rounded_full()
         .bg(badge_bg)
+        .border_1()
+        .border_color(badge_border)
         .cursor_pointer()
         .flex()
         .items_center()
@@ -94,8 +101,18 @@ pub(super) fn render_sticker_card(
         .opacity(0.0)
         .text_color(muted)
         .group_hover(group_name.clone(), |s| s.opacity(1.0))
-        .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger).opacity(1.0))
-        .active(move |s| s.bg(danger.opacity(0.24)).text_color(danger).opacity(1.0))
+        .hover(move |s| {
+            s.bg(badge_hover_bg)
+                .border_color(badge_hover_border)
+                .text_color(danger)
+                .opacity(1.0)
+        })
+        .active(move |s| {
+            s.bg(badge_active_bg)
+                .border_color(badge_active_border)
+                .text_color(danger)
+                .opacity(1.0)
+        })
         .tooltip(|window, cx| Tooltip::new("移除").build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(handlers.on_delete)

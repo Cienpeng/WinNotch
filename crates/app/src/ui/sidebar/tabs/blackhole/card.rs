@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use blackhole::{FileCategory, StashedFile};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, FontWeight, Image, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img,
     px,
 };
+
+use super::super::{ToolbarButtonTone, render_card_icon_button};
 
 pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -115,26 +116,35 @@ pub(super) fn render_file_card(
 
     if exists {
         let copy_btn = if is_copied {
-            Button::new(copy_id)
-                .success()
-                .xsmall()
-                .icon(IconName::Check)
-                .label("已复制")
-                .on_click(handlers.on_copy)
+            render_card_icon_button(
+                copy_id,
+                IconName::Check,
+                true,
+                ToolbarButtonTone::Success,
+                "已复制",
+                handlers.on_copy,
+                cx,
+            )
         } else {
-            Button::new(copy_id)
-                .ghost()
-                .xsmall()
-                .icon(IconName::Copy)
-                .tooltip("复制文件")
-                .on_click(handlers.on_copy)
+            render_card_icon_button(
+                copy_id,
+                IconName::Copy,
+                false,
+                ToolbarButtonTone::Accent,
+                "复制文件",
+                handlers.on_copy,
+                cx,
+            )
         };
-        let reveal_btn = Button::new(reveal_id)
-            .ghost()
-            .xsmall()
-            .icon(IconName::FolderOpen)
-            .tooltip("在资源管理器中定位")
-            .on_click(handlers.on_reveal);
+        let reveal_btn = render_card_icon_button(
+            reveal_id,
+            IconName::FolderOpen,
+            false,
+            ToolbarButtonTone::Accent,
+            "在资源管理器中定位",
+            handlers.on_reveal,
+            cx,
+        );
         actions = actions.child(copy_btn).child(reveal_btn);
     }
 
@@ -143,14 +153,15 @@ pub(super) fn render_file_card(
     } else {
         "移出失效记录"
     };
-    actions = actions.child(
-        Button::new(remove_id)
-            .ghost()
-            .xsmall()
-            .icon(IconName::Close)
-            .tooltip(remove_tooltip)
-            .on_click(handlers.on_remove),
-    );
+    actions = actions.child(render_card_icon_button(
+        remove_id,
+        IconName::Close,
+        false,
+        ToolbarButtonTone::Danger,
+        remove_tooltip,
+        handlers.on_remove,
+        cx,
+    ));
 
     let mut card = h_flex()
         .id(card_id)

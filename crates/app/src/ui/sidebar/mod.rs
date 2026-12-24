@@ -2,8 +2,7 @@ mod rail;
 mod tabs;
 
 use core_state::{AppCommand, AppConfig, EventBus, EventRecvError, StateEvent};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, Styled as _,
@@ -174,16 +173,17 @@ impl Render for SidebarView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.active_tab.label()),
                     )
-                    .child(
-                        Button::new("sidebar-close")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
-                            .tooltip("收起")
-                            .on_click(cx.listener(|this, _, _, _| {
-                                this.request_close();
-                            })),
-                    ),
+                    .child(tabs::render_card_icon_button(
+                        "sidebar-close",
+                        IconName::Close,
+                        false,
+                        tabs::ToolbarButtonTone::Danger,
+                        "收起",
+                        Box::new(cx.listener(|this, _, _, _| {
+                            this.request_close();
+                        })),
+                        cx,
+                    )),
             )
             .child(
                 div()

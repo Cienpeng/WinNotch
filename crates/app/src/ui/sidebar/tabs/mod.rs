@@ -9,8 +9,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    transparent_black,
 };
 
 pub(super) use blackhole::BlackholeTabView;
@@ -144,6 +145,83 @@ pub(super) enum ToolbarButtonTone {
 
 pub(super) type ToolbarClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+fn tone_color(tone: ToolbarButtonTone, is_dark: bool, cx: &App) -> Hsla {
+    match tone {
+        ToolbarButtonTone::Accent => crate::theme::sticky_note_accent(is_dark),
+        ToolbarButtonTone::Success => cx.theme().success,
+        ToolbarButtonTone::Danger => cx.theme().danger,
+    }
+}
+
+/// Compact circular icon button for sidebar card rows with semantic hover/active styling
+/// matching `render_toolbar_icon_button`.
+pub(super) fn render_card_icon_button(
+    id: impl Into<ElementId>,
+    icon: impl Into<IconName>,
+    active_tint: bool,
+    tone: ToolbarButtonTone,
+    tooltip_text: &'static str,
+    on_click: ToolbarClickFn,
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let is_dark = cx.theme().is_dark();
+    let muted = cx.theme().muted_foreground;
+    let color = tone_color(tone, is_dark, cx);
+
+    let (bg, border, fg) = if active_tint {
+        (
+            color.opacity(if is_dark { 0.18 } else { 0.11 }),
+            color.opacity(if is_dark { 0.38 } else { 0.28 }),
+            color,
+        )
+    } else {
+        (
+            transparent_black(),
+            transparent_black(),
+            muted.opacity(if is_dark { 0.68 } else { 0.62 }),
+        )
+    };
+
+    let hover_bg = color.opacity(if active_tint {
+        if is_dark { 0.28 } else { 0.18 }
+    } else if is_dark {
+        0.22
+    } else {
+        0.12
+    });
+    let hover_border = color.opacity(if is_dark { 0.45 } else { 0.35 });
+    let active_bg = color.opacity(if is_dark { 0.32 } else { 0.22 });
+    let active_border = color.opacity(0.50);
+
+    div()
+        .id(id.into())
+        .w(px(24.0))
+        .h(px(24.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .hover(move |s| {
+            s.bg(hover_bg)
+                .border_color(hover_border)
+                .text_color(color)
+        })
+        .active(move |s| {
+            s.bg(active_bg)
+                .border_color(active_border)
+                .text_color(color)
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text).build(window, cx))
+        .on_click(on_click)
+        .child(Icon::new(icon.into()).size(px(13.0)))
+}
+
 /// Standalone circular icon button with consistent surface, border, hover, and active feedback.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_toolbar_icon_button(
@@ -166,11 +244,7 @@ pub(super) fn render_toolbar_icon_button(
     };
     let border_color = cx.theme().border.opacity(0.75);
     let muted = cx.theme().muted_foreground;
-    let tone_color = match tone {
-        ToolbarButtonTone::Accent => crate::theme::sticky_note_accent(is_dark),
-        ToolbarButtonTone::Success => cx.theme().success,
-        ToolbarButtonTone::Danger => cx.theme().danger,
-    };
+    let tone_color = tone_color(tone, is_dark, cx);
 
     let (bg, border, fg) = if active_tint {
         (
