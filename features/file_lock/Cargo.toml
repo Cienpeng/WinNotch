@@ -1,0 +1,11 @@
+[package]
+name = "file-lock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[[test]]
+name = "file_lock_tests"
+path = "../../tests/file_lock/file_lock_tests.rs"

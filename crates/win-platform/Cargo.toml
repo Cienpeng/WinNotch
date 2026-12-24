@@ -1,0 +1,18 @@
+[package]
+name = "win-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-state.workspace = true
+image.workspace = true
+pin-window.workspace = true
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+windows-core.workspace = true

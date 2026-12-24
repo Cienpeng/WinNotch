@@ -1,6 +1,88 @@
-[package]
-name = "WinNotch"
+[workspace]
+resolver = "3"
+members = [
+    "crates/*",
+    "features/*",
+]
+default-members = ["crates/app"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
-[dependencies]
+[workspace.dependencies]
+core-state = { path = "crates/core-state" }
+plugins-db = { path = "crates/plugins-db" }
+win-platform = { path = "crates/win-platform" }
+media-smtc = { path = "features/media-smtc" }
+lyrics = { path = "features/lyrics" }
+blackhole = { path = "features/blackhole" }
+clipboard = { path = "features/clipboard" }
+launcher = { path = "features/launcher" }
+pin-window = { path = "features/pin_window" }
+pet = { path = "features/pet" }
+agent-status = { path = "features/agent_status" }
+sticky-note = { path = "features/sticky_note" }
+file-lock = { path = "features/file_lock" }
+sticker-board = { path = "features/sticker_board" }
+
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
+nucleo-matcher = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "webp"] }
+tray-icon = "0.28"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+tracing = { version = "0.1", features = ["release_max_level_info"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "gzip"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
+base64 = "0.22"
+flate2 = "1"
+dirs = "6"
+toml = "0.8"
+windows-core = "0.62"
+
+[workspace.dependencies.windows]
+version = "0.62"
+default-features = false
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RestartManager",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

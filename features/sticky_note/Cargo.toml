@@ -1,0 +1,15 @@
+[package]
+name = "sticky-note"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+plugins-db.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[[test]]
+name = "sticky_note_tests"
+path = "../../tests/sticky_note/sticky_note_tests.rs"
