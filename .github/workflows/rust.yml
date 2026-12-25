@@ -33,7 +33,6 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --verbose
-
   release:
     name: Build & Publish Release
     needs: check
@@ -53,20 +52,30 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Package zip
+      - name: Package release
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
+          $exeName = "WinNotch-$version-windows-x64.exe"
+          $zipName = "WinNotch-$version-windows-x64.zip"
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/release/winnotch.exe" "dist/"
-          # 如果运行时依赖额外的 DLL（如 Everything64.dll 或自编译的 NTFS DLL），取消下面注释并改路径：
+
+          Copy-Item "target/release/winnotch.exe" "dist/$exeName"
+
+          # 如果有额外 DLL，可以在这里复制到 dist
           # Copy-Item "path/to/your.dll" "dist/"
-          Compress-Archive -Path "dist/*" -DestinationPath "WinNotch-${version}-windows-x64.zip"
+
+          Compress-Archive -Path "dist/*" -DestinationPath $zipName
+
+          # 保存版本化文件名，供后续步骤使用
+          echo "EXE_NAME=$exeName" >> $env:GITHUB_ENV
+          echo "ZIP_NAME=$zipName" >> $env:GITHUB_ENV
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            WinNotch-${{ github.ref_name }}-windows-x64.zip
-            target/release/winnotch.exe
+            ${{ env.ZIP_NAME }}
+            dist/${{ env.EXE_NAME }}
