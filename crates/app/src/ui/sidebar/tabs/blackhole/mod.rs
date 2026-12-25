@@ -405,7 +405,8 @@ impl BlackholeTabView {
                             .map(|f| f.path.clone())
                             .collect();
                         this.copy_paths(paths, CopyFeedbackTarget::All, cx);
-                    })) as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
+                    }))
+                        as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
                 }),
                 cx,
             )
@@ -438,7 +439,8 @@ impl BlackholeTabView {
             can_clear.then(|| {
                 Box::new(cx.listener(|this, _, _, cx| {
                     this.clear_all(cx);
-                })) as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
+                }))
+                    as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
             }),
             cx,
         ));

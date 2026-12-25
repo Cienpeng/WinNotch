@@ -340,16 +340,16 @@ pub(crate) fn spawn_clear_blackhole_history(cx: &mut AsyncApp) {
         (runtime.blackhole_service(), runtime.event_bus())
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = cx
-            .background_executor()
-            .spawn(async move {
-                match service {
-                    Some(svc) => svc.clear_all(),
-                    None => blackhole::BlackholeService::open_default()
-                        .and_then(|svc| svc.clear_all()),
-                }
-            })
-            .await;
+        let result =
+            cx.background_executor()
+                .spawn(async move {
+                    match service {
+                        Some(svc) => svc.clear_all(),
+                        None => blackhole::BlackholeService::open_default()
+                            .and_then(|svc| svc.clear_all()),
+                    }
+                })
+                .await;
         match result {
             Ok(removed) => {
                 let _ = bus.send_command(AppCommand::SyncBlackholeCount(0));
