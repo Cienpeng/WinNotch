@@ -88,8 +88,12 @@ pub(crate) fn idle_expanded_width(action_count: usize) -> f32 {
     }
 }
 
-/// Logical `(body_width, height)` when the Blackhole drop zone opens at `1.0x`.
+/// Logical `(body_width, height)` envelope when the top notch drop hub expands at `1.0x`.
 pub(crate) const BLACKHOLE_DROP_SIZE: (f32, f32) = (360.0, 110.0);
+
+/// Logical height of the expanded top notch drop hub with/without the pet row at `1.0x`.
+pub(crate) const DROP_HUB_HEIGHT_WITH_PET: f32 = 108.0;
+pub(crate) const DROP_HUB_HEIGHT_NO_PET: f32 = 82.0;
 
 /// Logical `(body_width, height)` for the brief ingest-feedback capsule at `1.0x`.
 pub(crate) const BLACKHOLE_FEEDBACK_SIZE: (f32, f32) = (252.0, 42.0);
@@ -294,24 +298,24 @@ pub(crate) fn notch_pet_accent() -> Hsla {
     rgba(0x38BDF8FF).into()
 }
 
-/// Resting dashed border color for the blackhole drop box.
-pub(crate) fn notch_drop_border() -> Hsla {
-    rgba(0xFFFFFF44).into()
-}
-
-/// Highlighted dashed border color when files hover inside the blackhole drop target.
+/// Highlighted border color when files hover inside a notch drop slot.
 pub(crate) fn notch_drop_border_active() -> Hsla {
     rgba(0x38BDF8CC).into()
 }
 
-/// Subtle fill tint for the resting blackhole drop box.
-pub(crate) fn notch_drop_fill() -> Hsla {
-    rgba(0xFFFFFF08).into()
+/// Active fill tint when files hover inside a notch drop slot.
+pub(crate) fn notch_drop_fill_active() -> Hsla {
+    rgba(0x38BDF824).into()
 }
 
-/// Active fill tint when files hover inside the blackhole drop target.
-pub(crate) fn notch_drop_fill_active() -> Hsla {
-    rgba(0x38BDF816).into()
+/// Resting subtle surface fill for each rounded drop-hub capsule slot.
+pub(crate) fn notch_drop_slot_bg() -> Hsla {
+    rgba(0xFFFFFF10).into()
+}
+
+/// Resting hairline border color for each rounded drop-hub capsule slot.
+pub(crate) fn notch_drop_slot_border() -> Hsla {
+    rgba(0xFFFFFF1F).into()
 }
 
 /// Sky-blue accent color matching the Always-on-Top window border overlay.

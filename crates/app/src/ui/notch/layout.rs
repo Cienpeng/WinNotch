@@ -3,15 +3,16 @@ use core_state::{AppCommand, EventBus, HoverAction, IdleMode, NotchAvoidStage, N
 use gpui_kit::{AnyElement, IntoElement as _};
 
 use crate::theme::{
-    AGENT_STATUS_SIZE, BLACKHOLE_DROP_SIZE, BLACKHOLE_FEEDBACK_SIZE, HIDDEN_SIZE,
-    IDLE_AUTOHIDE_TRIGGER_SIZE, IDLE_EXPANDED_HEIGHT, IDLE_MINIMAL_SIZE, IDLE_SYSBAR_SIZE,
-    MEDIA_EXPANDED_SIZE, MEDIA_HEIGHT, PIN_FEEDBACK_SIZE, STICKY_NOTE_SIZE, idle_expanded_width,
-    notch_hit_width, scaled, scaled_size,
+    AGENT_STATUS_SIZE, BLACKHOLE_FEEDBACK_SIZE, HIDDEN_SIZE, IDLE_AUTOHIDE_TRIGGER_SIZE,
+    IDLE_EXPANDED_HEIGHT, IDLE_MINIMAL_SIZE, IDLE_SYSBAR_SIZE, MEDIA_EXPANDED_SIZE, MEDIA_HEIGHT,
+    PIN_FEEDBACK_SIZE, STICKY_NOTE_SIZE, idle_expanded_width, notch_hit_width, scaled, scaled_size,
 };
 
 use super::agent_view;
-use super::blackhole_view;
 use super::controls::{ClickCallback, MediaControlHandlers, render_media_expanded};
+use super::drop_hub::{DropTarget, DropToast, drop_hub_body_size};
+use super::drop_hub_actions::DropHubSlotHandlers;
+use super::drop_hub_view;
 use super::idle_view::{self, PetSlotProps};
 use super::lyrics_view;
 use super::marquee::MarqueeFrame;
@@ -30,12 +31,17 @@ pub(super) enum EffectiveNotchState {
     IdleAgentStatus,
     StickyNote,
     IdleExpanded,
-    BlackholeDrop { drag_over: bool },
-    BlackholeFeedback { ingested_count: usize },
+    DropHub {
+        slot_count: usize,
+        pet_enabled: bool,
+    },
+    DropToast,
     PinFeedback,
     MediaPlaying,
     MediaPaused,
-    MediaExpanded { playing: bool },
+    MediaExpanded {
+        playing: bool,
+    },
 }
 
 /// Quantized cache key to avoid redundant `AppRuntime::sync_notch_hit_metrics` updates.
@@ -63,15 +69,17 @@ impl HitSyncKey {
     }
 }
 
-/// Combines `NotchState`, `IdleMode`, `NotchAvoidStage`, blackhole flags, play toggle, and hover availability.
+/// Combines `NotchState`, `IdleMode`, `NotchAvoidStage`, drop-hub flags, play toggle, and hover availability.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_effective_state(
     notch_state: NotchState,
     idle_mode: IdleMode,
     avoid_stage: NotchAvoidStage,
     expanded_playing: bool,
-    blackhole_drag_active: bool,
-    blackhole_feedback_count: Option<usize>,
+    drop_hub_active: bool,
+    drop_slot_count: usize,
+    pet_enabled: bool,
+    drop_toast_active: bool,
     pin_feedback_active: bool,
     has_hover_actions: bool,
     has_active_agent: bool,
@@ -80,13 +88,14 @@ pub(super) fn resolve_effective_state(
     if avoid_stage == NotchAvoidStage::FullscreenHidden || notch_state == NotchState::Hidden {
         return EffectiveNotchState::Hidden;
     }
-    if avoid_stage == NotchAvoidStage::DragWake || blackhole_drag_active {
-        return EffectiveNotchState::BlackholeDrop {
-            drag_over: blackhole_drag_active,
+    if (avoid_stage == NotchAvoidStage::DragWake || drop_hub_active) && drop_slot_count > 0 {
+        return EffectiveNotchState::DropHub {
+            slot_count: drop_slot_count,
+            pet_enabled,
         };
     }
-    if let Some(ingested_count) = blackhole_feedback_count {
-        return EffectiveNotchState::BlackholeFeedback { ingested_count };
+    if drop_toast_active {
+        return EffectiveNotchState::DropToast;
     }
     if pin_feedback_active {
         return EffectiveNotchState::PinFeedback;
@@ -141,10 +150,11 @@ pub(super) fn target_geometry(
             ),
             ui_scale,
         ),
-        EffectiveNotchState::BlackholeDrop { .. } => scaled_size(BLACKHOLE_DROP_SIZE, ui_scale),
-        EffectiveNotchState::BlackholeFeedback { .. } => {
-            scaled_size(BLACKHOLE_FEEDBACK_SIZE, ui_scale)
-        }
+        EffectiveNotchState::DropHub {
+            slot_count,
+            pet_enabled,
+        } => scaled_size(drop_hub_body_size(slot_count, pet_enabled), ui_scale),
+        EffectiveNotchState::DropToast => scaled_size(BLACKHOLE_FEEDBACK_SIZE, ui_scale),
         EffectiveNotchState::PinFeedback => scaled_size(PIN_FEEDBACK_SIZE, ui_scale),
         EffectiveNotchState::MediaPlaying | EffectiveNotchState::MediaPaused => {
             (media_width, scaled(MEDIA_HEIGHT, ui_scale))
@@ -239,6 +249,9 @@ pub(super) fn render_notch_body(
     pet: PetSlotProps<'_>,
     show_pet_in_music: bool,
     hover_actions: &[HoverAction],
+    drop_targets: &[DropTarget],
+    hovered_drop_target: Option<DropTarget>,
+    drop_toast: Option<&DropToast>,
     pin_feedback: Option<&PinNotchFeedback>,
     active_agent: Option<&ActiveAgentView>,
     agent_pulse_dim: bool,
@@ -250,6 +263,7 @@ pub(super) fn render_notch_body(
     event_bus: &EventBus,
     make_pet_click: impl FnOnce() -> ClickCallback,
     make_media_handlers: impl FnOnce() -> MediaControlHandlers,
+    drop_handlers: DropHubSlotHandlers,
 ) -> Option<AnyElement> {
     Some(match effective {
         EffectiveNotchState::IdleMinimal => idle_view::render_idle_minimal(
@@ -304,13 +318,16 @@ pub(super) fn render_notch_body(
         EffectiveNotchState::IdleExpanded => {
             idle_view::render_idle_quick_bar(hover_actions, ui_scale, event_bus).into_any_element()
         }
-        EffectiveNotchState::BlackholeDrop { drag_over } => {
-            blackhole_view::render_drop_zone(blackhole_count, drag_over, pet, ui_scale)
-                .into_any_element()
-        }
-        EffectiveNotchState::BlackholeFeedback { ingested_count } => {
-            blackhole_view::render_ingest_feedback(ingested_count, blackhole_count, ui_scale)
-                .into_any_element()
+        EffectiveNotchState::DropHub { .. } => drop_hub_view::render_drop_hub(
+            drop_targets,
+            hovered_drop_target,
+            pet,
+            ui_scale,
+            drop_handlers,
+        )
+        .into_any_element(),
+        EffectiveNotchState::DropToast => {
+            drop_hub_view::render_drop_toast(drop_toast?, ui_scale).into_any_element()
         }
         EffectiveNotchState::PinFeedback => {
             let feedback = pin_feedback?;

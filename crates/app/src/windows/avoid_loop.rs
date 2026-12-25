@@ -54,7 +54,7 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
                 notch_hidden,
                 current_stage,
                 ole_drag_active,
-                blackhole_enabled,
+                drop_hub_enabled,
                 ui_scale,
                 win_rect,
                 mut synced_hit_rect,
@@ -63,6 +63,9 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
                 let runtime = app_cx.global::<AppRuntime>();
                 let state = runtime.state();
                 let config = state.config();
+                let features = config.features();
+                let has_drop_hub =
+                    features.blackhole() || features.file_lock() || features.sticker_board();
                 (
                     runtime.is_quitting(),
                     runtime.notch_platform_handle(),
@@ -70,7 +73,7 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
                     state.notch_state() == NotchState::Hidden,
                     state.avoid_stage(),
                     state.is_blackhole_drag_active(),
-                    config.features().blackhole(),
+                    has_drop_hub,
                     config.ui_scale_factor(),
                     runtime.notch_window_rect(),
                     runtime.notch_hit_rect(),
@@ -206,9 +209,9 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
             let input =
                 AvoidInput::new(mode, pointer.cursor, hit_rect, proximity_rect, top_hotzone)
                     .with_drop_zone_rect(drop_zone_rect)
-                    .with_ole_drag_active(ole_drag_active && blackhole_enabled)
+                    .with_ole_drag_active(ole_drag_active && drop_hub_enabled)
                     .with_internal_drag_out(
-                        win_platform::is_internal_drag_out_active() || !blackhole_enabled,
+                        win_platform::is_internal_drag_out_active() || !drop_hub_enabled,
                     )
                     .with_alt_pressed(pointer.alt_pressed)
                     .with_left_button_down(pointer.left_button_down)

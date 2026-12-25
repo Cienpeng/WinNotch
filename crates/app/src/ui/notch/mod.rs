@@ -1,7 +1,9 @@
 mod agent_view;
-mod blackhole_view;
 mod controls;
 mod cover;
+mod drop_hub;
+mod drop_hub_actions;
+mod drop_hub_view;
 mod idle_view;
 mod layout;
 mod listeners;
@@ -20,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use core_state::{AppCommand, AppConfig, EventBus, NotchAvoidStage, NotchState, StateEvent};
 use gpui_kit::{
-    AsyncApp, BorrowAppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
-    Task, Window, div,
+    AsyncApp, BorrowAppContext as _, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Task, Window, div,
 };
 use lyrics::{LyricController, TrackLyricsState};
 use media_smtc::{MediaController as _, MediaSessionState, SmtcController};
@@ -34,9 +36,9 @@ use crate::theme::{
 };
 
 use agent_view::AgentNotchState;
-use blackhole_view::BlackholeNotchState;
 use controls::MediaControlHandlers;
 use cover::CoverImageCache;
+use drop_hub::{DropHubNotchState, has_any_drop_hub_feature, visible_drop_targets};
 use layout::{
     EffectiveNotchState, HitSyncKey, content_fade_opacity, hit_and_anchor_metrics,
     is_spectrum_animating, render_notch_body, resolve_effective_state, send_command,
@@ -83,7 +85,8 @@ pub(crate) struct NotchView {
     #[cfg(debug_assertions)]
     lyric_diag: LyricRenderDiagTracker,
     marquee: LyricMarqueeState,
-    blackhole: BlackholeNotchState,
+    blackhole_count: usize,
+    drop_hub: DropHubNotchState,
     pin_feedback: PinNotchState,
     agent: AgentNotchState,
     sticky_note_service: Option<StickyNoteService>,
@@ -113,7 +116,6 @@ impl NotchView {
             live_media,
             lyric_controller,
             blackhole_count,
-            blackhole_drag_active,
             sticky_note_service,
             telemetry_rx,
             agent_rx,
@@ -128,7 +130,6 @@ impl NotchView {
                 runtime.live_media().clone(),
                 runtime.lyric_controller(),
                 runtime.state().blackhole_count(),
-                runtime.state().is_blackhole_drag_active(),
                 runtime.sticky_note_service(),
                 runtime.telemetry_receiver(),
                 runtime.agent_receiver(),
@@ -200,7 +201,8 @@ impl NotchView {
             #[cfg(debug_assertions)]
             lyric_diag: LyricRenderDiagTracker::default(),
             marquee: LyricMarqueeState::default(),
-            blackhole: BlackholeNotchState::new(blackhole_count, blackhole_drag_active),
+            blackhole_count,
+            drop_hub: DropHubNotchState::default(),
             pin_feedback: PinNotchState::default(),
             agent: AgentNotchState::new(initial_agent),
             sticky_note_service,
@@ -242,7 +244,7 @@ impl NotchView {
                 let was_sticky = self.config.features().sticky_note();
                 let is_sticky = cfg.features().sticky_note();
                 let pet_enabled = cfg.features().pet();
-                let blackhole_enabled = cfg.features().blackhole();
+                let drop_hub_enabled = has_any_drop_hub_feature(cfg.features());
                 let pin_enabled = cfg.features().pin_window();
                 self.config = cfg;
                 if was_media && !is_media {
@@ -261,9 +263,9 @@ impl NotchView {
                     self.cached_media.invalidate();
                     self.marquee.clear();
                 }
-                if !blackhole_enabled {
-                    self.blackhole.set_drag_active(false);
-                    self.blackhole.clear_feedback();
+                if !drop_hub_enabled {
+                    self.drop_hub.clear_drag();
+                    self.drop_hub.clear_toast();
                     if self.avoid_stage != NotchAvoidStage::DragWake {
                         self.pet.set_drag_active(false, cx);
                     }
@@ -297,10 +299,16 @@ impl NotchView {
                 ) {
                     self.sticky_note.stop_timer();
                 }
-                if stage == NotchAvoidStage::DragWake {
+                if stage == NotchAvoidStage::DragWake
+                    && has_any_drop_hub_feature(self.config.features())
+                {
                     self.pet.set_drag_active(true, cx);
-                } else if prev == NotchAvoidStage::DragWake && !self.blackhole.drag_active() {
-                    self.pet.set_drag_active(false, cx);
+                } else if prev == NotchAvoidStage::DragWake {
+                    if !cx.has_active_drag() {
+                        self.exit_drop_hub(cx);
+                    } else if !self.drop_hub.drag_active() {
+                        self.pet.set_drag_active(false, cx);
+                    }
                 }
             }
             #[cfg(debug_assertions)]
@@ -345,19 +353,17 @@ impl NotchView {
                 }
             }
             StateEvent::BlackholeDragActiveChanged(active) => {
-                self.blackhole.set_drag_active(active);
+                if !active && !cx.has_active_drag() {
+                    self.drop_hub.clear_drag();
+                }
                 let wake_held = active || self.avoid_stage == NotchAvoidStage::DragWake;
                 self.pet.set_drag_active(wake_held, cx);
             }
             StateEvent::BlackholeCountChanged(count) => {
-                self.blackhole.set_count(count);
+                self.blackhole_count = count;
             }
-            StateEvent::BlackholeFilesIngested {
-                ingested_count,
-                total_count,
-            } => {
-                self.blackhole
-                    .show_ingest_feedback(ingested_count, total_count, cx);
+            StateEvent::BlackholeFilesIngested { total_count, .. } => {
+                self.blackhole_count = total_count;
             }
             StateEvent::PinFeedback { kind, message } => {
                 self.pin_feedback.show_feedback(kind, message, cx);
@@ -411,11 +417,6 @@ impl NotchView {
             | StateEvent::SettingsToast { .. }
             | StateEvent::QuitRequested => {}
         }
-        self.last_frame_at = Instant::now();
-    }
-
-    pub(super) fn clear_blackhole_feedback(&mut self) {
-        self.blackhole.clear_feedback();
         self.last_frame_at = Instant::now();
     }
 
@@ -646,15 +647,19 @@ impl Render for NotchView {
             NotchState::Idle
         };
         let pin_enabled = self.config.features().pin_window();
+        let drop_targets =
+            visible_drop_targets(self.config.features(), self.drop_hub.dragged_paths());
+        let drop_hub_active =
+            has_any_drop_hub_feature(self.config.features()) && self.drop_hub.drag_active();
         let effective = resolve_effective_state(
             gated_notch_state,
             self.config.idle_mode(),
             self.avoid_stage,
             expanded_playing,
-            show_blackhole_badge && self.blackhole.drag_active(),
-            show_blackhole_badge
-                .then(|| self.blackhole.feedback_count())
-                .flatten(),
+            drop_hub_active,
+            drop_targets.len(),
+            pet_enabled,
+            self.drop_hub.toast().is_some(),
             pin_enabled && self.pin_feedback.is_active(),
             !hover_actions.is_empty(),
             has_active_agent,
@@ -676,7 +681,7 @@ impl Render for NotchView {
                     | EffectiveNotchState::IdleSystemBar
                     | EffectiveNotchState::IdleAgentStatus
                     | EffectiveNotchState::StickyNote
-                    | EffectiveNotchState::BlackholeDrop { .. }
+                    | EffectiveNotchState::DropHub { .. }
                     | EffectiveNotchState::MediaPlaying
                     | EffectiveNotchState::MediaPaused
             )
@@ -795,14 +800,18 @@ impl Render for NotchView {
         }
 
         let phase_secs = now.saturating_duration_since(self.started_at).as_secs_f32();
-        let mut root = div()
-            .w_full()
-            .h_full()
-            .relative()
-            .flex()
-            .justify_center()
-            .items_start()
-            .child(render_notch_shape(shape_input, self.shape_cache.clone()));
+        let mut root = Self::attach_drop_hub_root_handlers(
+            div()
+                .id("notch-root")
+                .w_full()
+                .h_full()
+                .relative()
+                .flex()
+                .justify_center()
+                .items_start()
+                .child(render_notch_shape(shape_input, self.shape_cache.clone())),
+            cx,
+        );
 
         if let Some(geom) = resolved
             && let Some(content_opacity) = content_fade_opacity(geom.height, ui_scale)
@@ -817,26 +826,42 @@ impl Render for NotchView {
                 skin_id: self.config.pet().skin_id(),
                 state: self.pet.current(),
             };
-            let active_agent = agent_enabled.then(|| self.agent.active()).flatten();
+            let active_agent = agent_enabled
+                .then(|| self.agent.active().cloned())
+                .flatten();
             let entity = cx.entity();
+            let hovered_drop_target = self.drop_hub.hovered_target();
+            let drop_toast = self.drop_hub.toast().cloned();
+            let pin_feedback = self.pin_feedback.active().cloned();
+            let event_bus = self.event_bus.clone();
+            let media_handlers = matches!(effective, EffectiveNotchState::MediaExpanded { .. })
+                .then(|| self.media_handlers(cx));
+            let slot_handlers = if matches!(effective, EffectiveNotchState::DropHub { .. }) {
+                Self::build_drop_hub_slot_handlers(&drop_targets, cx)
+            } else {
+                drop_hub_actions::DropHubSlotHandlers::default()
+            };
             if let Some(body) = render_notch_body(
                 effective,
                 self.cached_hhmm,
                 self.telemetry_snapshot,
-                self.blackhole.stashed_count(),
+                self.blackhole_count,
                 show_blackhole_badge,
                 pet_props,
                 show_pet_in_music,
                 &hover_actions,
-                self.pin_feedback.active(),
-                active_agent,
+                &drop_targets,
+                hovered_drop_target,
+                drop_toast.as_ref(),
+                pin_feedback.as_ref(),
+                active_agent.as_ref(),
                 self.agent.pulse_dim(),
                 sticky_frame,
                 active_media_ref,
                 marquee_frame,
                 phase_secs,
                 ui_scale,
-                &self.event_bus,
+                &event_bus,
                 || {
                     Box::new(move |_, _, cx| {
                         let entity = entity.clone();
@@ -847,7 +872,15 @@ impl Render for NotchView {
                         });
                     })
                 },
-                || self.media_handlers(cx),
+                || {
+                    media_handlers.unwrap_or_else(|| MediaControlHandlers {
+                        on_prev: Box::new(|_, _, _| {}),
+                        on_toggle_play: Box::new(|_, _, _| {}),
+                        on_next: Box::new(|_, _, _| {}),
+                        on_toggle_sidebar: Box::new(|_, _, _| {}),
+                    })
+                },
+                slot_handlers,
             ) {
                 root = root.child(
                     div()

@@ -29,7 +29,30 @@ pub(crate) async fn toggle_sticker_window(id: String, cx: &mut AsyncApp) {
         close_handle_and_notify(handle, cx);
         return;
     }
+    open_sticker_window_inner(id, cx).await;
+}
 
+/// Opens a floating reference window for `id`, or brings it to front if already open.
+pub(crate) async fn open_sticker_window(id: String, cx: &mut AsyncApp) {
+    let existing = cx.update(|app_cx| app_cx.global::<AppRuntime>().sticker_window(&id));
+    if let Some(handle) = existing {
+        let hwnd = cx.update(|app_cx| {
+            handle
+                .update(app_cx, |_, window, _| {
+                    win_platform::handle_from_window(window).ok()
+                })
+                .ok()
+                .flatten()
+        });
+        if let Some(hwnd) = hwnd {
+            let _ = win_platform::show_and_focus_window(hwnd);
+        }
+        return;
+    }
+    open_sticker_window_inner(id, cx).await;
+}
+
+async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
     let (enabled, service) = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
         (

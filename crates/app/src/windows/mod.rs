@@ -1,6 +1,5 @@
 mod agent_loop;
 mod avoid_loop;
-mod blackhole_loop;
 mod clipboard_detail_window;
 mod clipboard_loop;
 mod feature_sync;
@@ -256,7 +255,7 @@ pub(crate) fn bootstrap(cx: &mut App) -> Result<()> {
             .detach();
     }
 
-    spawn_initial_windows(event_bus.clone(), initial_features.blackhole(), cx);
+    spawn_initial_windows(cx);
     spawn_command_loop(cmd_rx, cx);
     if let Some(rx) = clipboard_rx {
         clipboard_loop::spawn_clipboard_loop(rx, event_bus.clone(), cx);
@@ -339,7 +338,7 @@ pub(super) fn spawn_media_loop(controller: SmtcController, cx: &mut App) {
     .detach();
 }
 
-fn spawn_initial_windows(event_bus: EventBus, register_blackhole_drop: bool, cx: &mut App) {
+fn spawn_initial_windows(cx: &mut App) {
     let notch_task = notch_window::open_notch_window(cx);
     cx.spawn(async move |cx: &mut AsyncApp| match notch_task.await {
         Ok(handle) => {
@@ -351,8 +350,6 @@ fn spawn_initial_windows(event_bus: EventBus, register_blackhole_drop: bool, cx:
             });
             if let Some(hwnd) = hwnd {
                 let (monitor, rect) = notch_window::redock_notch_window(hwnd);
-                let drop_registration =
-                    register_blackhole_drop.then(|| win_platform::register_drop_target(hwnd));
                 cx.update(|app_cx| {
                     app_cx.update_global::<AppRuntime, _>(|runtime, _| {
                         if let Some(monitor) = monitor {
@@ -362,22 +359,6 @@ fn spawn_initial_windows(event_bus: EventBus, register_blackhole_drop: bool, cx:
                             runtime.set_notch_window_rect(rect);
                         }
                     });
-                    if let Some(drop_res) = drop_registration {
-                        match drop_res {
-                            Ok((guard, drop_rx)) => {
-                                app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                                    runtime.set_drop_target_guard(guard);
-                                });
-                                blackhole_loop::spawn_blackhole_loop(drop_rx, event_bus, app_cx);
-                            }
-                            Err(err) => {
-                                tracing::warn!(
-                                    ?err,
-                                    "failed to register OLE drop target on notch_win"
-                                );
-                            }
-                        }
-                    }
                     let _ = handle.update(app_cx, |_, window, cx| window.bounds_changed(cx));
                 });
             }
@@ -509,6 +490,12 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                 }
                 CommandOutcome::UnpinActiveStickyNote => {
                     feature_sync::spawn_unpin_active_sticky_note(cx);
+                }
+                CommandOutcome::InspectFileLocks(paths) => {
+                    sidebar_window::open_file_lock_with_paths(paths, cx).await;
+                }
+                CommandOutcome::OpenStickerWindow(id) => {
+                    sticker_window::open_sticker_window(id, cx).await;
                 }
                 CommandOutcome::ToggleStickerWindow(id) => {
                     sticker_window::toggle_sticker_window(id, cx).await;

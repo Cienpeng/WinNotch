@@ -24,9 +24,9 @@ use sticker_board::StickerBoardService;
 use sticky_note::StickyNoteService;
 use tokio::sync::watch;
 use win_platform::{
-    ClipboardWatcherGuard, DropTargetGuard, EverythingClient, GlobalHotkeyHandle, HotkeyBindings,
-    MonitorInfo, PhysicalRect, PinWindowGuard, PinWindowHandle, PlatformWindowHandle,
-    TelemetryReceiver, TelemetryService,
+    ClipboardWatcherGuard, EverythingClient, GlobalHotkeyHandle, HotkeyBindings, MonitorInfo,
+    PhysicalRect, PinWindowGuard, PinWindowHandle, PlatformWindowHandle, TelemetryReceiver,
+    TelemetryService,
 };
 
 use crate::theme::IDLE_MINIMAL_SIZE;
@@ -95,6 +95,8 @@ pub(crate) enum CommandOutcome {
     ClearStickyNotes,
     ClearStickerBoard,
     UnpinActiveStickyNote,
+    InspectFileLocks(Vec<PathBuf>),
+    OpenStickerWindow(String),
     ToggleStickerWindow(String),
     CloseStickerWindow(String),
     CloseAllStickerWindows,
@@ -115,7 +117,6 @@ pub(crate) struct AppRuntime {
     launcher_service: LauncherService,
     launcher_apps_indexed: bool,
     everything_client: Option<EverythingClient>,
-    pub(super) drop_target_guard: Option<DropTargetGuard>,
     pub(super) _clipboard_watcher_guard: Option<ClipboardWatcherGuard>,
     pub(super) telemetry_service: TelemetryService,
     pub(super) agent_runtime: AgentRuntime,
@@ -206,7 +207,6 @@ impl AppRuntime {
             launcher_service,
             launcher_apps_indexed,
             everything_client,
-            drop_target_guard: None,
             _clipboard_watcher_guard: clipboard_watcher_guard,
             telemetry_service,
             agent_runtime,
@@ -332,11 +332,6 @@ impl AppRuntime {
         if let Some(guard) = &self.hotkey_guard {
             guard.resume();
         }
-    }
-
-    /// Stores the UI-thread OLE drop target guard so it is revoked cleanly on quit.
-    pub(crate) fn set_drop_target_guard(&mut self, guard: DropTargetGuard) {
-        self.drop_target_guard = Some(guard);
     }
 
     /// Returns the latest live SMTC session state.

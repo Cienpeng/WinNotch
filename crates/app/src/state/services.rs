@@ -46,6 +46,11 @@ impl AppRuntime {
         self.sticker_windows.contains_key(id)
     }
 
+    /// Returns the tracked floating window handle for `id`, if currently open.
+    pub(crate) fn sticker_window(&self, id: &str) -> Option<AnyWindowHandle> {
+        self.sticker_windows.get(id).copied()
+    }
+
     /// Returns the number of currently open floating sticker windows.
     pub(crate) fn open_sticker_count(&self) -> usize {
         self.sticker_windows.len()
@@ -103,11 +108,6 @@ impl AppRuntime {
     /// Stores a lazily started Win32 clipboard watcher guard.
     pub(crate) fn set_clipboard_watcher_guard(&mut self, guard: ClipboardWatcherGuard) {
         self._clipboard_watcher_guard = Some(guard);
-    }
-
-    /// Returns `true` when the OLE drop target guard is registered on `notch_win`.
-    pub(crate) fn has_drop_target(&self) -> bool {
-        self.drop_target_guard.is_some()
     }
 
     /// Stores a lazily started Everything IPC client.

@@ -86,7 +86,11 @@ impl FileLockTabView {
         })
     }
 
-    fn set_targets(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(in crate::ui::sidebar) fn set_targets(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }

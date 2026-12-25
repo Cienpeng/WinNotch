@@ -3,7 +3,7 @@ use gpui_kit::{AsyncApp, BorrowAppContext as _};
 use media_smtc::SessionFilterConfig;
 
 use crate::state::AppRuntime;
-use crate::windows::{blackhole_loop, clipboard_loop};
+use crate::windows::clipboard_loop;
 
 /// Lazily initializes SMTC media and lyric workers if the app started with `media_lyrics = false`.
 pub(crate) fn ensure_media_services(cx: &mut AsyncApp) {
@@ -72,65 +72,36 @@ pub(crate) fn ensure_media_services(cx: &mut AsyncApp) {
     });
 }
 
-/// Lazily opens `BlackholeService` and registers the OLE drop target if started with `blackhole = false`.
+/// Lazily opens `BlackholeService` if the app started with `blackhole = false`.
 pub(crate) fn ensure_blackhole_service(cx: &mut AsyncApp) {
-    let (need_service, need_drop, hwnd, quitting, bus) = cx.update(|app_cx| {
+    let (need_service, quitting, bus) = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
         (
             runtime.blackhole_service().is_none(),
-            !runtime.has_drop_target(),
-            runtime.notch_platform_handle(),
             runtime.is_quitting(),
             runtime.event_bus(),
         )
     });
-    if quitting || (!need_service && (!need_drop || hwnd.is_none())) {
+    if quitting || !need_service {
         return;
     }
 
-    let mut changed = false;
-    if need_service {
-        match blackhole::BlackholeService::open_default() {
-            Ok(service) => {
-                let count = service.count().unwrap_or(0);
-                cx.update(|app_cx| {
-                    app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                        runtime.set_blackhole_service(service, count);
-                    });
+    match blackhole::BlackholeService::open_default() {
+        Ok(service) => {
+            let count = service.count().unwrap_or(0);
+            cx.update(|app_cx| {
+                app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+                    runtime.set_blackhole_service(service, count);
                 });
-                changed = true;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    ?err,
-                    "[lazy-init] failed to open blackhole store on runtime toggle-on"
-                );
-            }
+            });
+            bus.publish_event(StateEvent::ServicesChanged);
         }
-    }
-
-    if need_drop && let Some(hwnd) = hwnd {
-        match win_platform::register_drop_target(hwnd) {
-            Ok((guard, drop_rx)) => {
-                cx.update(|app_cx| {
-                    app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                        runtime.set_drop_target_guard(guard);
-                    });
-                    blackhole_loop::spawn_blackhole_loop(drop_rx, bus.clone(), app_cx);
-                });
-                changed = true;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    ?err,
-                    "[lazy-init] failed to register OLE drop target on runtime toggle-on"
-                );
-            }
+        Err(err) => {
+            tracing::warn!(
+                ?err,
+                "[lazy-init] failed to open blackhole store on runtime toggle-on"
+            );
         }
-    }
-
-    if changed {
-        bus.publish_event(StateEvent::ServicesChanged);
     }
 }
 

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::anyhow;
@@ -148,6 +149,24 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
             });
         }
         Err(err) => tracing::error!(?err, "failed to open sidebar_win"),
+    }
+}
+
+/// Shows `sidebar_win`, switches to the File Lock Detective tab, and starts scanning `paths`.
+pub(crate) async fn open_file_lock_with_paths(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
+    if paths.is_empty() {
+        return;
+    }
+    show_sidebar(cx).await;
+    let sidebar = cx.update(|app_cx| app_cx.global::<AppRuntime>().sidebar_window());
+    if let Some((handle, view)) = sidebar {
+        cx.update(|app_cx| {
+            let _ = handle.update(app_cx, |_, _, cx| {
+                view.update(cx, |sidebar, cx| {
+                    sidebar.open_file_lock_targets(paths, cx);
+                });
+            });
+        });
     }
 }
 

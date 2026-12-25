@@ -3,6 +3,8 @@ mod tabs;
 
 pub(crate) use tabs::{ToolbarButtonTone, render_toolbar_icon_button};
 
+use std::path::PathBuf;
+
 use core_state::{AppCommand, AppConfig, EventBus, EventRecvError, StateEvent};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
@@ -79,6 +81,18 @@ impl SidebarView {
     /// Returns a cloned focus handle so callers can focus the sidebar without borrowing `cx`.
     pub(crate) fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// Switches to the File Lock Detective tab, injects `paths`, and starts an async lock scan.
+    pub(crate) fn open_file_lock_targets(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.config.features().file_lock() || paths.is_empty() {
+            return;
+        }
+        self.active_tab = SidebarTab::FileLock;
+        self.file_lock_tab.update(cx, |tab, cx| {
+            tab.set_targets(paths, cx);
+        });
+        cx.notify();
     }
 
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {

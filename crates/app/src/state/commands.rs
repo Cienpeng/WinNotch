@@ -183,7 +183,9 @@ impl AppRuntime {
                 CommandOutcome::None
             }
             AppCommand::SetBlackholeDragActive(active) => {
-                let allowed = self.state.config().features().blackhole();
+                let features = self.state.config().features();
+                let allowed =
+                    features.blackhole() || features.file_lock() || features.sticker_board();
                 let target = active && allowed;
                 if self.state.set_blackhole_drag_active(target) {
                     self.event_bus
@@ -228,6 +230,21 @@ impl AppRuntime {
                 CommandOutcome::None
             }
             AppCommand::UnpinActiveStickyNote => CommandOutcome::UnpinActiveStickyNote,
+            AppCommand::InspectFileLocks(paths) => {
+                if !self.state.config().features().file_lock() || paths.is_empty() {
+                    return CommandOutcome::None;
+                }
+                if self.state.set_sidebar_open(true) {
+                    self.sync_sidebar_change(true);
+                }
+                CommandOutcome::InspectFileLocks(paths)
+            }
+            AppCommand::OpenStickerWindow(id) => {
+                if !self.state.config().features().sticker_board() {
+                    return CommandOutcome::None;
+                }
+                CommandOutcome::OpenStickerWindow(id)
+            }
             AppCommand::ToggleStickerWindow(id) => CommandOutcome::ToggleStickerWindow(id),
             AppCommand::CloseStickerWindow(id) => CommandOutcome::CloseStickerWindow(id),
             AppCommand::CloseAllStickerWindows => CommandOutcome::CloseAllStickerWindows,
@@ -315,7 +332,6 @@ impl AppRuntime {
                 }
                 self.take_settings_window();
                 self.take_clipboard_detail_window();
-                self.drop_target_guard.take();
                 self._clipboard_watcher_guard.take();
                 self.telemetry_service.set_enabled(false);
                 self.agent_runtime.shutdown();
@@ -354,8 +370,10 @@ impl AppRuntime {
                 FeatureId::PinWindow => {
                     effects.unpin_all_silent = true;
                 }
-                FeatureId::Blackhole => {
-                    if self.state.set_blackhole_drag_active(false) {
+                FeatureId::Blackhole | FeatureId::FileLock => {
+                    let any_drop =
+                        features.blackhole() || features.file_lock() || features.sticker_board();
+                    if !any_drop && self.state.set_blackhole_drag_active(false) {
                         self.event_bus
                             .publish_event(StateEvent::BlackholeDragActiveChanged(false));
                     }
@@ -366,8 +384,13 @@ impl AppRuntime {
                     }
                 }
                 FeatureId::StickyNote => {}
-                FeatureId::FileLock => {}
                 FeatureId::StickerBoard => {
+                    let any_drop =
+                        features.blackhole() || features.file_lock() || features.sticker_board();
+                    if !any_drop && self.state.set_blackhole_drag_active(false) {
+                        self.event_bus
+                            .publish_event(StateEvent::BlackholeDragActiveChanged(false));
+                    }
                     effects.close_all_stickers = true;
                 }
                 FeatureId::Pet => {}

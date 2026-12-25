@@ -89,6 +89,8 @@ pub enum AppCommand {
     NotifyClipboardChanged,
     NotifyStickyNotesChanged,
     UnpinActiveStickyNote,
+    InspectFileLocks(Vec<PathBuf>),
+    OpenStickerWindow(String),
     ToggleStickerWindow(String),
     CloseStickerWindow(String),
     CloseAllStickerWindows,
