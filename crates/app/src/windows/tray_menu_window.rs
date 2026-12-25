@@ -46,7 +46,7 @@ pub(crate) async fn show_tray_menu(
     let (handle, view, hwnd) = match existing {
         Some((handle, view)) => (handle, view, platform_handle),
         None => {
-            let open_task = cx.update(open_tray_menu_window);
+            let open_task = cx.update(|app_cx| open_tray_menu_window(cursor_x, cursor_y, app_cx));
             match open_task.await {
                 Ok((handle, view)) => {
                     let hwnd = cx.update(|app_cx| {
@@ -96,7 +96,6 @@ pub(crate) async fn show_tray_menu(
             runtime.set_tray_menu_open(true, None);
         });
         let _ = handle.update(app_cx, |_, window, cx| {
-            window.activate_window();
             view.update(cx, |v, cx| v.on_shown(submenu_on_right, hwnd, window, cx));
             window.bounds_changed(cx);
         });
@@ -136,15 +135,12 @@ pub(crate) fn hide_tray_menu(cx: &mut AsyncApp) {
     }
 }
 
-fn open_tray_menu_window(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<TrayMenuView>)>> {
-    let layout = tray_menu_layout();
-    let bounds = Bounds::new(
-        point(window_px(0.0), window_px(0.0)),
-        size(
-            window_px(layout.canvas_width()),
-            window_px(layout.canvas_height()),
-        ),
-    );
+fn open_tray_menu_window(
+    cursor_x: i32,
+    cursor_y: i32,
+    cx: &mut App,
+) -> Task<Result<(AnyWindowHandle, Entity<TrayMenuView>)>> {
+    let bounds = initial_tray_menu_bounds(cursor_x, cursor_y);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -179,6 +175,28 @@ fn open_tray_menu_window(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<T
             .ok_or_else(|| anyhow!("tray_menu_win failed to construct TrayMenuView"))?;
         Ok((window.into(), view))
     })
+}
+
+fn initial_tray_menu_bounds(cursor_x: i32, cursor_y: i32) -> Bounds<gpui_kit::Pixels> {
+    let layout = tray_menu_layout();
+    let origin = win_platform::monitor_for_point(cursor_x, cursor_y)
+        .or_else(|_| win_platform::primary_monitor())
+        .map(|monitor| {
+            let (rect, _) = monitor.tray_menu_popup_rect(cursor_x, cursor_y, layout);
+            let scale = monitor.scale_factor.max(0.5);
+            point(
+                window_px(rect.x as f32 / scale),
+                window_px(rect.y as f32 / scale),
+            )
+        })
+        .unwrap_or_else(|_| point(window_px(0.0), window_px(0.0)));
+    Bounds::new(
+        origin,
+        size(
+            window_px(layout.canvas_width()),
+            window_px(layout.canvas_height()),
+        ),
+    )
 }
 
 fn configure_tray_menu_platform(window: &Window, cx: &mut App) {

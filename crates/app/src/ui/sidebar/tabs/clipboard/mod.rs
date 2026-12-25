@@ -5,7 +5,7 @@ mod filter_bar;
 mod thumbnails;
 
 use clipboard::{ClipboardItem, ClipboardQuery, ClipboardService};
-use core_state::{EventBus, EventRecvError, StateEvent};
+use core_state::{AppCommand, EventBus, EventRecvError, StateEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{IconName, v_flex};
@@ -238,6 +238,24 @@ impl Render for ClipboardTabView {
                         CardHandlers {
                             on_select: Box::new(cx.listener(move |this, _, _, cx| {
                                 this.select_item_by_id(id, cx);
+                            })),
+                            on_view_detail: Box::new(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(text) = this
+                                    .items
+                                    .iter()
+                                    .find(|it| it.id == id)
+                                    .and_then(|it| it.text_content.clone())
+                                    && let Err(err) = this
+                                        .event_bus
+                                        .send_command(AppCommand::OpenClipboardDetail(text))
+                                {
+                                    tracing::warn!(
+                                        ?err,
+                                        id,
+                                        "[clipboard-ui] failed to open text detail window"
+                                    );
+                                }
                             })),
                             on_toggle_pin: Box::new(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

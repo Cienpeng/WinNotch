@@ -97,16 +97,20 @@ fn categories_size_and_relative_time_format_cleanly() {
         id: 1,
         path: PathBuf::from("a.png"),
         name: "a.png".to_owned(),
+        tag: None,
         size_bytes: 100,
         is_dir: false,
         ext: Some("png".to_owned()),
         added_at_ms: now,
         exists: true,
     };
+    assert_eq!(previewable.display_name(), "a.png");
     assert!(previewable.is_previewable_image());
     let missing = StashedFile {
+        tag: Some("设计稿".to_owned()),
         exists: false,
         ..previewable
     };
+    assert_eq!(missing.display_name(), "设计稿");
     assert!(!missing.is_previewable_image());
 }

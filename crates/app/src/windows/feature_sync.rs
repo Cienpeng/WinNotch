@@ -17,27 +17,39 @@ use crate::windows::{
 /// Must always be called **outside** any GPUI `App` mutable borrow.
 pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut AsyncApp) {
     if let Some(cfg) = effects.save_config {
+        let save_gen = cx.update(|app_cx| {
+            app_cx.update_global::<AppRuntime, _>(|runtime, _| runtime.begin_config_save(cfg))
+        });
         let save_task = cx.spawn(async move |cx: &mut AsyncApp| {
             cx.background_executor().timer(CONFIG_SAVE_DEBOUNCE).await;
-            let pending = cx.update(|app_cx| {
-                app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                    runtime.clear_config_save_task();
-                    runtime.take_pending_config_save()
-                })
+            let snapshot = cx.update(|app_cx| {
+                app_cx
+                    .global::<AppRuntime>()
+                    .pending_config_save_if_gen(save_gen)
             });
-            if let Some(latest_cfg) = pending {
-                cx.background_executor()
+            if let Some(latest_cfg) = snapshot {
+                let saved_ok = cx
+                    .background_executor()
                     .spawn(async move {
                         if let Err(err) = latest_cfg.save_default() {
                             tracing::warn!(?err, "[config] failed to save config.toml");
+                            return false;
                         }
+                        true
                     })
                     .await;
+                if saved_ok {
+                    cx.update(|app_cx| {
+                        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+                            runtime.finish_config_save(save_gen);
+                        });
+                    });
+                }
             }
         });
         cx.update(|app_cx| {
             app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.stage_config_save(cfg, save_task);
+                runtime.set_config_save_task(save_gen, save_task);
             });
         });
     }
@@ -165,12 +177,13 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
     }
 
     if let Some(dark_mode) = effects.sync_dark_mode {
-        let (settings_hwnd, sidebar_hwnd) = cx.update(|app_cx| {
+        let (settings_hwnd, sidebar_hwnd, detail_hwnd) = cx.update(|app_cx| {
             crate::windows::apply_app_theme(dark_mode, app_cx);
             let runtime = app_cx.global::<AppRuntime>();
             (
                 runtime.settings_platform_handle(),
                 runtime.sidebar_platform_handle(),
+                runtime.clipboard_detail_platform_handle(),
             )
         });
         if let Some(hwnd) = settings_hwnd
@@ -182,6 +195,11 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
             && let Err(err) = win_platform::apply_sidebar_window_theme(hwnd, dark_mode)
         {
             tracing::warn!(?err, "failed to update sidebar_win DWM dark mode");
+        }
+        if let Some(hwnd) = detail_hwnd
+            && let Err(err) = win_platform::apply_settings_window_theme(hwnd, dark_mode)
+        {
+            tracing::warn!(?err, "failed to update clipboard_detail_win DWM dark mode");
         }
     }
 
@@ -361,16 +379,16 @@ pub(crate) fn spawn_clear_blackhole_history(cx: &mut AsyncApp) {
         (runtime.blackhole_service(), runtime.event_bus())
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = cx
-            .background_executor()
-            .spawn(async move {
-                match service {
-                    Some(svc) => svc.clear_all(),
-                    None => blackhole::BlackholeService::open_default()
-                        .and_then(|svc| svc.clear_all()),
-                }
-            })
-            .await;
+        let result =
+            cx.background_executor()
+                .spawn(async move {
+                    match service {
+                        Some(svc) => svc.clear_all(),
+                        None => blackhole::BlackholeService::open_default()
+                            .and_then(|svc| svc.clear_all()),
+                    }
+                })
+                .await;
         match result {
             Ok(removed) => {
                 let _ = bus.send_command(AppCommand::SyncBlackholeCount(0));

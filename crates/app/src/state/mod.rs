@@ -2,6 +2,7 @@ mod agent;
 mod commands;
 mod metrics;
 mod services;
+mod windows;
 
 pub(crate) use agent::AgentRuntime;
 pub(crate) use commands::hotkey_bindings_for;
@@ -30,6 +31,7 @@ use win_platform::{
 
 use crate::theme::IDLE_MINIMAL_SIZE;
 use crate::tray::TrayController;
+use crate::ui::clipboard_detail_window::ClipboardDetailWindow;
 use crate::ui::launcher::LauncherView;
 use crate::ui::settings::SettingsWindow;
 use crate::ui::sidebar::SidebarView;
@@ -78,6 +80,8 @@ pub(crate) enum CommandOutcome {
     DismissActiveAgent,
     OpenSettings,
     CloseSettings,
+    OpenClipboardDetail(String),
+    CloseClipboardDetail,
     ShowTrayMenu {
         x: i32,
         y: i32,
@@ -127,6 +131,8 @@ pub(crate) struct AppRuntime {
     launcher_view: Option<Entity<LauncherView>>,
     settings_window: Option<AnyWindowHandle>,
     settings_view: Option<Entity<SettingsWindow>>,
+    clipboard_detail_window: Option<AnyWindowHandle>,
+    clipboard_detail_view: Option<Entity<ClipboardDetailWindow>>,
     tray_menu_window: Option<AnyWindowHandle>,
     tray_menu_view: Option<Entity<TrayMenuView>>,
     tray_menu_open: bool,
@@ -136,6 +142,7 @@ pub(crate) struct AppRuntime {
     sidebar_platform_handle: Option<PlatformWindowHandle>,
     launcher_platform_handle: Option<PlatformWindowHandle>,
     settings_platform_handle: Option<PlatformWindowHandle>,
+    clipboard_detail_platform_handle: Option<PlatformWindowHandle>,
     tray_menu_platform_handle: Option<PlatformWindowHandle>,
     pub(super) notch_monitor: Option<MonitorInfo>,
     pub(super) notch_window_rect: Option<PhysicalRect>,
@@ -144,6 +151,7 @@ pub(crate) struct AppRuntime {
     pub(super) last_notch_scale_factor: f32,
     notch_anchor_size: (f32, f32),
     pub(super) pending_config_save: Option<AppConfig>,
+    pub(super) config_save_gen: u64,
     pub(super) config_save_task: Option<Task<()>>,
     pub(super) quitting: bool,
 }
@@ -214,6 +222,8 @@ impl AppRuntime {
             launcher_view: None,
             settings_window: None,
             settings_view: None,
+            clipboard_detail_window: None,
+            clipboard_detail_view: None,
             tray_menu_window: None,
             tray_menu_view: None,
             tray_menu_open: false,
@@ -223,6 +233,7 @@ impl AppRuntime {
             sidebar_platform_handle: None,
             launcher_platform_handle: None,
             settings_platform_handle: None,
+            clipboard_detail_platform_handle: None,
             tray_menu_platform_handle: None,
             notch_monitor: None,
             notch_window_rect: None,
@@ -231,6 +242,7 @@ impl AppRuntime {
             last_notch_scale_factor: 1.0,
             notch_anchor_size: IDLE_MINIMAL_SIZE,
             pending_config_save: None,
+            config_save_gen: 0,
             config_save_task: None,
             quitting: false,
         }
@@ -322,107 +334,6 @@ impl AppRuntime {
         }
     }
 
-    /// Stores the active single-instance `settings_win` handle and entity.
-    pub(crate) fn set_settings_window(
-        &mut self,
-        handle: AnyWindowHandle,
-        view: Entity<SettingsWindow>,
-    ) {
-        self.settings_window = Some(handle);
-        self.settings_view = Some(view);
-    }
-
-    /// Stores the `settings_win` native handle wrapper.
-    pub(crate) fn set_settings_platform_handle(&mut self, handle: PlatformWindowHandle) {
-        self.settings_platform_handle = Some(handle);
-    }
-
-    /// Returns the `settings_win` native handle wrapper, if open.
-    pub(crate) fn settings_platform_handle(&self) -> Option<PlatformWindowHandle> {
-        self.settings_platform_handle
-    }
-
-    /// Returns the currently open `settings_win` GPUI handle and view entity, if any.
-    pub(crate) fn settings_window(&self) -> Option<(AnyWindowHandle, Entity<SettingsWindow>)> {
-        Some((self.settings_window?, self.settings_view.clone()?))
-    }
-
-    /// Clears and returns the tracked `settings_win` handle when closed/destroyed.
-    pub(crate) fn take_settings_window(&mut self) -> Option<AnyWindowHandle> {
-        self.resume_hotkeys();
-        self.settings_platform_handle = None;
-        self.settings_view = None;
-        self.settings_window.take()
-    }
-
-    /// Stores the `tray_menu_win` GPUI handle and root `TrayMenuView` entity once opened.
-    pub(crate) fn set_tray_menu_window(
-        &mut self,
-        handle: AnyWindowHandle,
-        view: Entity<TrayMenuView>,
-    ) {
-        self.tray_menu_window = Some(handle);
-        self.tray_menu_view = Some(view);
-    }
-
-    /// Stores the `tray_menu_win` native handle wrapper.
-    pub(crate) fn set_tray_menu_platform_handle(&mut self, handle: PlatformWindowHandle) {
-        self.tray_menu_platform_handle = Some(handle);
-    }
-
-    /// Returns the `tray_menu_win` native handle wrapper, if bound.
-    pub(crate) fn tray_menu_platform_handle(&self) -> Option<PlatformWindowHandle> {
-        self.tray_menu_platform_handle
-    }
-
-    /// Returns the tracked `tray_menu_win` handle and view entity, if any.
-    pub(crate) fn tray_menu_window(&self) -> Option<(AnyWindowHandle, Entity<TrayMenuView>)> {
-        Some((self.tray_menu_window?, self.tray_menu_view.clone()?))
-    }
-
-    /// Returns whether the custom tray popup menu is currently visible.
-    pub(crate) fn is_tray_menu_open(&self) -> bool {
-        self.tray_menu_open
-    }
-
-    /// Returns the timestamp when the custom tray popup menu was last hidden.
-    pub(crate) fn tray_menu_last_hidden(&self) -> Option<Instant> {
-        self.tray_menu_last_hidden
-    }
-
-    /// Updates custom tray popup visibility and optional hide timestamp.
-    pub(crate) fn set_tray_menu_open(&mut self, open: bool, hidden_at: Option<Instant>) {
-        self.tray_menu_open = open;
-        if let Some(ts) = hidden_at {
-            self.tray_menu_last_hidden = Some(ts);
-        }
-    }
-
-    /// Stores the `launcher_win` GPUI handle and root `LauncherView` entity once opened.
-    pub(crate) fn set_launcher_window(
-        &mut self,
-        handle: AnyWindowHandle,
-        view: Entity<LauncherView>,
-    ) {
-        self.launcher_window = Some(handle);
-        self.launcher_view = Some(view);
-    }
-
-    /// Stores the `launcher_win` native handle wrapper.
-    pub(crate) fn set_launcher_platform_handle(&mut self, handle: PlatformWindowHandle) {
-        self.launcher_platform_handle = Some(handle);
-    }
-
-    /// Returns the `launcher_win` native handle wrapper, if bound.
-    pub(crate) fn launcher_platform_handle(&self) -> Option<PlatformWindowHandle> {
-        self.launcher_platform_handle
-    }
-
-    /// Returns the tracked `launcher_win` handle and entity, if any.
-    pub(crate) fn launcher_window(&self) -> Option<(AnyWindowHandle, Entity<LauncherView>)> {
-        Some((self.launcher_window?, self.launcher_view.clone()?))
-    }
-
     /// Stores the UI-thread OLE drop target guard so it is revoked cleanly on quit.
     pub(crate) fn set_drop_target_guard(&mut self, guard: DropTargetGuard) {
         self.drop_target_guard = Some(guard);
@@ -433,72 +344,38 @@ impl AppRuntime {
         &self.live_media
     }
 
-    /// Records the latest config snapshot awaiting debounced persistence.
-    pub(crate) fn stage_config_save(&mut self, cfg: AppConfig, task: Task<()>) {
+    /// Records the latest config snapshot awaiting debounced persistence and returns its generation.
+    pub(crate) fn begin_config_save(&mut self, cfg: AppConfig) -> u64 {
+        self.config_save_gen = self.config_save_gen.wrapping_add(1);
         self.pending_config_save = Some(cfg);
-        self.config_save_task = Some(task);
+        self.config_save_gen
     }
 
-    /// Takes the latest staged config snapshot for background serialization.
-    pub(crate) fn take_pending_config_save(&mut self) -> Option<AppConfig> {
-        self.pending_config_save.take()
+    /// Stores the active debounce task when it still matches the latest save generation.
+    pub(crate) fn set_config_save_task(&mut self, generation: u64, task: Task<()>) {
+        if self.config_save_gen == generation {
+            self.config_save_task = Some(task);
+        }
     }
 
-    /// Clears the completed config save task handle.
-    pub(crate) fn clear_config_save_task(&mut self) {
-        self.config_save_task = None;
+    /// Clones the pending config snapshot if `generation` is still current.
+    pub(crate) fn pending_config_save_if_gen(&self, generation: u64) -> Option<AppConfig> {
+        (self.config_save_gen == generation)
+            .then(|| self.pending_config_save.clone())
+            .flatten()
+    }
+
+    /// Clears staged config state once the matching background write has completed.
+    pub(crate) fn finish_config_save(&mut self, generation: u64) {
+        if self.config_save_gen == generation {
+            self.pending_config_save = None;
+            self.config_save_task = None;
+        }
     }
 
     /// Returns `true` once quit has been requested.
     pub(crate) fn is_quitting(&self) -> bool {
         self.quitting
-    }
-
-    /// Stores the `notch_win` GPUI handle once opened.
-    pub(crate) fn set_notch_window(&mut self, handle: AnyWindowHandle) {
-        self.notch_window = Some(handle);
-    }
-
-    /// Stores the `notch_win` native handle wrapper.
-    pub(crate) fn set_notch_platform_handle(&mut self, handle: PlatformWindowHandle) {
-        self.notch_platform_handle = Some(handle);
-    }
-
-    /// Returns the `notch_win` native handle wrapper, if bound.
-    pub(crate) fn notch_platform_handle(&self) -> Option<PlatformWindowHandle> {
-        self.notch_platform_handle
-    }
-
-    /// Stores the `sidebar_win` GPUI handle and root `SidebarView` entity once opened.
-    pub(crate) fn set_sidebar_window(
-        &mut self,
-        handle: AnyWindowHandle,
-        view: Entity<SidebarView>,
-    ) {
-        self.sidebar_window = Some(handle);
-        self.sidebar_view = Some(view);
-    }
-
-    /// Stores the `sidebar_win` native handle wrapper.
-    pub(crate) fn set_sidebar_platform_handle(&mut self, handle: PlatformWindowHandle) {
-        self.sidebar_platform_handle = Some(handle);
-    }
-
-    /// Returns the `sidebar_win` native handle wrapper, if bound.
-    pub(crate) fn sidebar_platform_handle(&self) -> Option<PlatformWindowHandle> {
-        self.sidebar_platform_handle
-    }
-
-    /// Returns the currently tracked `sidebar_win` handle and entity, if any.
-    pub(crate) fn sidebar_window(&self) -> Option<(AnyWindowHandle, Entity<SidebarView>)> {
-        Some((self.sidebar_window?, self.sidebar_view.clone()?))
-    }
-
-    /// Removes and returns the tracked `sidebar_win` handle and clears its native handle.
-    pub(crate) fn take_sidebar_window(&mut self) -> Option<AnyWindowHandle> {
-        self.sidebar_platform_handle = None;
-        self.sidebar_view = None;
-        self.sidebar_window.take()
     }
 
     /// Updates `NotchAvoidStage` and broadcasts `StateEvent::AvoidStageChanged` on change.

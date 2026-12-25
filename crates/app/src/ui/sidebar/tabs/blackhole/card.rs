@@ -1,14 +1,14 @@
-use std::sync::Arc;
-
-use blackhole::{FileCategory, StashedFile};
+use blackhole::StashedFile;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, Image, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement as _, Styled as _, StyledImage as _, Window, div, img,
-    px,
+    App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Styled as _, Window, div, px, transparent_black,
 };
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
+use super::ext_badge::render_ext_badge;
+use super::{BLACKHOLE_TAG_EDIT_KEY_CONTEXT, CancelTagEdit};
 
 pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -16,27 +16,37 @@ pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut 
 /// Event callbacks wired by `BlackholeTabView` into each stashed file card.
 pub(super) struct CardHandlers {
     pub(super) on_drag_press: CardMouseDownFn,
+    pub(super) on_edit_tag: CardClickFn,
+    pub(super) on_confirm_tag: CardClickFn,
+    pub(super) on_cancel_tag: CardClickFn,
     pub(super) on_copy: CardClickFn,
     pub(super) on_reveal: CardClickFn,
     pub(super) on_remove: CardClickFn,
 }
 
-/// Renders a single File Blackhole card with thumbnail/icon, metadata, and quick actions.
+/// Renders a single File Blackhole card with adaptive suffix badge, optional inline tag editor,
+/// and quick actions.
 pub(super) fn render_file_card(
     file: &StashedFile,
-    thumbnail: Option<Arc<Image>>,
     is_copied: bool,
+    editing_tag_input: Option<&Entity<InputState>>,
     handlers: CardHandlers,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let card_id = ("bh-card", file.id.max(0) as usize);
-    let remove_id = ("bh-remove", file.id.max(0) as usize);
-    let copy_id = ("bh-copy", file.id.max(0) as usize);
-    let reveal_id = ("bh-reveal", file.id.max(0) as usize);
+    let item_key = file.id.max(0) as usize;
+    let card_id = ("bh-card", item_key);
+    let tag_id = ("bh-tag", item_key);
+    let confirm_id = ("bh-tag-ok", item_key);
+    let cancel_id = ("bh-tag-cancel", item_key);
+    let remove_id = ("bh-remove", item_key);
+    let copy_id = ("bh-copy", item_key);
+    let reveal_id = ("bh-reveal", item_key);
 
     let category = file.category();
-    let name = file.name.clone();
+    let title = file.display_name().to_owned();
+    let has_tag = file.tag.is_some();
     let exists = file.exists;
+    let is_editing = editing_tag_input.is_some();
     let subtitle = if exists {
         format!(
             "{} · {} · {}",
@@ -64,11 +74,85 @@ pub(super) fn render_file_card(
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let danger = cx.theme().danger;
-    let icon_bg = cx.theme().secondary;
 
-    let preview = render_preview_box(
-        category, thumbnail, exists, icon_bg, border, fg, muted, radius,
-    );
+    let badge = render_ext_badge(file.is_dir, &file.path, exists, cx);
+
+    if let Some(tag_input) = editing_tag_input {
+        let input_bg = cx.theme().input_background();
+        let input_border = cx.theme().ring;
+        let on_cancel_action = handlers.on_cancel_tag;
+        let confirm_btn = render_card_icon_button(
+            confirm_id,
+            IconName::Check,
+            true,
+            ToolbarButtonTone::Success,
+            "保存标签 (Enter)",
+            handlers.on_confirm_tag,
+            cx,
+        );
+        let cancel_btn = render_card_icon_button(
+            cancel_id,
+            IconName::Close,
+            false,
+            ToolbarButtonTone::Danger,
+            "取消 (Esc)",
+            Box::new(move |ev, window, cx| on_cancel_action(ev, window, cx)),
+            cx,
+        );
+
+        let editor_row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .key_context(BLACKHOLE_TAG_EDIT_KEY_CONTEXT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.0))
+                    .px_2()
+                    .rounded(radius)
+                    .bg(input_bg)
+                    .border_1()
+                    .border_color(input_border)
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(tag_input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .bg(transparent_black())
+                            .border_0()
+                            .shadow_none()
+                            .rounded_none()
+                            .px_0()
+                            .py_0()
+                            .h_auto()
+                            .text_xs()
+                            .line_height(px(16.0))
+                            .text_color(fg),
+                    ),
+            )
+            .child(confirm_btn)
+            .child(cancel_btn);
+
+        return h_flex()
+            .id(card_id)
+            .w_full()
+            .items_center()
+            .gap_2p5()
+            .px_2p5()
+            .py_2()
+            .rounded(radius)
+            .border_1()
+            .border_color(input_border.opacity(0.65))
+            .bg(bg)
+            .child(badge)
+            .child(editor_row);
+    }
 
     let info_col = v_flex()
         .flex_1()
@@ -80,7 +164,7 @@ pub(super) fn render_file_card(
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if exists { fg } else { muted })
-                .child(name),
+                .child(title),
         )
         .child(if exists {
             h_flex().min_w_0().child(
@@ -113,6 +197,21 @@ pub(super) fn render_file_card(
         .items_center()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    let tag_tooltip = if has_tag {
+        "修改标签"
+    } else {
+        "设置标签"
+    };
+    actions = actions.child(render_card_icon_button(
+        tag_id,
+        gpui_kit::assets::IconName::Tag,
+        has_tag,
+        ToolbarButtonTone::Accent,
+        tag_tooltip,
+        handlers.on_edit_tag,
+        cx,
+    ));
 
     if exists {
         let copy_btn = if is_copied {
@@ -174,75 +273,19 @@ pub(super) fn render_file_card(
         .border_1()
         .border_color(border)
         .bg(bg)
-        .child(preview)
+        .child(badge)
         .child(info_col)
         .child(actions);
 
-    if exists {
+    if exists && !is_editing {
         card = card
             .cursor_grab()
             .hover(move |s| s.bg(hover_bg))
             .on_mouse_down(MouseButton::Left, handlers.on_drag_press);
-    } else {
+    } else if !exists {
         card = card.opacity(0.58);
     }
 
+    let _ = CancelTagEdit;
     card
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_preview_box(
-    category: FileCategory,
-    thumbnail: Option<Arc<Image>>,
-    exists: bool,
-    bg: gpui_kit::Hsla,
-    border: gpui_kit::Hsla,
-    fg: gpui_kit::Hsla,
-    muted: gpui_kit::Hsla,
-    radius: gpui_kit::Pixels,
-) -> impl IntoElement + use<> {
-    let icon = category_icon(category);
-    let icon_color = if exists { fg } else { muted };
-
-    let mut box_el = div()
-        .w(px(38.0))
-        .h(px(38.0))
-        .flex_shrink_0()
-        .rounded(radius)
-        .overflow_hidden()
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex()
-        .items_center()
-        .justify_center();
-
-    if exists && let Some(image) = thumbnail {
-        box_el = box_el.child(
-            img(image)
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || {
-                    Icon::new(icon.clone())
-                        .size_4()
-                        .text_color(icon_color)
-                        .into_any_element()
-                }),
-        );
-    } else {
-        box_el = box_el.child(Icon::new(icon).size_4().text_color(icon_color));
-    }
-
-    box_el
-}
-
-fn category_icon(category: FileCategory) -> IconName {
-    match category {
-        FileCategory::Folder => IconName::Folder,
-        FileCategory::Image => IconName::Frame,
-        FileCategory::Document => IconName::FileText,
-        FileCategory::Archive => IconName::Inbox,
-        FileCategory::Code => IconName::SquareTerminal,
-        FileCategory::Other => IconName::File,
-    }
 }

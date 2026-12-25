@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use clipboard::ClipboardItem;
+use clipboard::{ClipboardItem, ContentKind};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, ClickEvent, Image, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -11,13 +11,26 @@ use super::super::{ToolbarButtonTone, render_card_icon_button};
 use super::card_body::{kind_icon, render_semantic_body};
 use crate::theme::sticky_note_accent;
 
+const DETAIL_BUTTON_MIN_CHARS: usize = 24;
+
 pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Event callbacks wired into each semantic clipboard card.
 pub(super) struct CardHandlers {
     pub(super) on_select: CardClickFn,
+    pub(super) on_view_detail: CardClickFn,
     pub(super) on_toggle_pin: CardClickFn,
     pub(super) on_delete: CardClickFn,
+}
+
+/// Returns `true` when a text clipboard entry contains line breaks or exceeds 24 characters.
+pub(super) fn should_show_detail_button(item: &ClipboardItem) -> bool {
+    if item.kind == ContentKind::Image {
+        return false;
+    }
+    item.text_content.as_deref().is_some_and(|text| {
+        text.contains('\n') || text.contains('\r') || text.chars().count() > DETAIL_BUTTON_MIN_CHARS
+    })
 }
 
 /// Renders a semantic clipboard card with preview body and pin/delete footer actions.
@@ -29,6 +42,7 @@ pub(super) fn render_clipboard_card(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let card_id = ("cb-card", item.id.max(0) as usize);
+    let detail_id = ("cb-detail", item.id.max(0) as usize);
     let pin_id = ("cb-pin", item.id.max(0) as usize);
     let del_id = ("cb-del", item.id.max(0) as usize);
 
@@ -87,13 +101,26 @@ pub(super) fn render_clipboard_card(
         cx,
     );
 
-    let actions = h_flex()
+    let mut actions = h_flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(2.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(pin_btn)
-        .child(del_btn);
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    if should_show_detail_button(item) {
+        let detail_btn = render_card_icon_button(
+            detail_id,
+            gpui_kit::assets::IconName::Eye,
+            false,
+            ToolbarButtonTone::Accent,
+            "查看完整文本",
+            handlers.on_view_detail,
+            cx,
+        );
+        actions = actions.child(detail_btn);
+    }
+
+    let actions = actions.child(pin_btn).child(del_btn);
 
     let footer = h_flex()
         .w_full()

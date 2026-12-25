@@ -6,8 +6,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 /// Asset path for the largest (256x256 PNG) brand icon extracted from `asserts/WinNotch.ico`.
 pub(crate) const WINNOTCH_BRAND_ICON_PATH: &str = "icons/winnotch-brand.png";
 
-const WINNOTCH_BRAND_PNG: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/winnotch-brand.png"));
+const WINNOTCH_BRAND_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/winnotch-brand.png"));
 
 icon_assets!(
     ExtraIcons,
@@ -34,7 +33,9 @@ icon_assets!(
         Scaling,
         LogOut,
         Bug,
-        PanelRightClose
+        PanelRightClose,
+        Tag,
+        Eye
     ]
 );
 

@@ -1,4 +1,5 @@
 mod error;
+mod maintenance;
 mod model;
 mod store;
 

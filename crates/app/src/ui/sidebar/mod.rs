@@ -1,6 +1,8 @@
 mod rail;
 mod tabs;
 
+pub(crate) use tabs::{ToolbarButtonTone, render_toolbar_icon_button};
+
 use core_state::{AppCommand, AppConfig, EventBus, EventRecvError, StateEvent};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
@@ -26,6 +28,7 @@ pub(crate) fn init_keybindings(cx: &mut App) {
         CloseSidebar,
         Some(SIDEBAR_KEY_CONTEXT),
     )]);
+    tabs::init_blackhole_keys(cx);
     tabs::init_sticker_board_keys(cx);
 }
 
@@ -53,7 +56,7 @@ impl SidebarView {
         let active_tab = SidebarTab::default()
             .resolve_available(config.features())
             .unwrap_or_default();
-        let blackhole_tab = cx.new(BlackholeTabView::new);
+        let blackhole_tab = cx.new(|cx| BlackholeTabView::new(window, cx));
         let clipboard_tab = cx.new(|cx| ClipboardTabView::new(window, cx));
         let sticky_note_tab = cx.new(|cx| StickyNoteTabView::new(window, cx));
         let file_lock_tab = cx.new(FileLockTabView::new);

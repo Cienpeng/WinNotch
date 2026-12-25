@@ -147,6 +147,8 @@ impl AppRuntime {
             AppCommand::ResetConfigDefaults => self.apply_reset_defaults(),
             AppCommand::OpenSettings => CommandOutcome::OpenSettings,
             AppCommand::CloseSettings => CommandOutcome::CloseSettings,
+            AppCommand::OpenClipboardDetail(text) => CommandOutcome::OpenClipboardDetail(text),
+            AppCommand::CloseClipboardDetail => CommandOutcome::CloseClipboardDetail,
             AppCommand::ShowTrayMenu {
                 x,
                 y,
@@ -312,6 +314,7 @@ impl AppRuntime {
                     tracing::warn!(?err, "[config] failed to flush pending config.toml on quit");
                 }
                 self.take_settings_window();
+                self.take_clipboard_detail_window();
                 self.drop_target_guard.take();
                 self._clipboard_watcher_guard.take();
                 self.telemetry_service.set_enabled(false);

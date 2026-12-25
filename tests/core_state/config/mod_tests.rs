@@ -243,8 +243,8 @@ fn ui_scale_clamps_steps_and_deserializes_numeric_or_legacy() {
     assert_eq!(UiScale::from_tenths(10).format_value(), "1.0");
     assert_eq!(UiScale::from_tenths(15).label(), "1.5x");
 
-    let numeric: AppConfig = toml::from_str("ui_scale = 1.4\ndark_mode = true\n")
-        .expect("numeric ui_scale parses");
+    let numeric: AppConfig =
+        toml::from_str("ui_scale = 1.4\ndark_mode = true\n").expect("numeric ui_scale parses");
     assert_eq!(numeric.ui_scale(), UiScale::from_tenths(14));
     assert!(numeric.dark_mode());
 

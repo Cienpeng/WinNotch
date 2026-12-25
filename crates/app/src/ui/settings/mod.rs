@@ -16,8 +16,7 @@ use agent_status::AgentHookInfo;
 use core_state::{
     AppCommand, AppConfig, AvoidMode, CLIPBOARD_MAX_IMAGE_CACHE_MB, CLIPBOARD_MAX_ITEMS,
     CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, EventBus, EventRecvError, IdleMode,
-    ShortcutId, StateEvent, UI_SCALE_MAX_FACTOR, UI_SCALE_MIN_FACTOR, UI_SCALE_STEP, UiScale,
-    default_data_dir,
+    ShortcutId, StateEvent, UI_SCALE_MAX_TENTHS, UI_SCALE_MIN_TENTHS, UiScale, default_data_dir,
 };
 use gpui_kit::base::StepAction;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -169,9 +168,9 @@ impl SettingsWindow {
         let ui_scale_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(initial_scale)
-                .min(f64::from(UI_SCALE_MIN_FACTOR))
-                .max(f64::from(UI_SCALE_MAX_FACTOR))
-                .step(f64::from(UI_SCALE_STEP))
+                .min(f64::from(UI_SCALE_MIN_TENTHS) / 10.0)
+                .max(f64::from(UI_SCALE_MAX_TENTHS) / 10.0)
+                .step(0.1)
         });
         let clipboard_max_items_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -682,9 +681,10 @@ impl Render for SettingsWindow {
         let nav_entity = cx.entity();
         let nav = sidebar_nav::render_sidebar_nav(
             self.active_page,
-            move |page, app_cx| {
+            move |page, window, app_cx| {
                 nav_entity.update(app_cx, |this, cx| {
                     if this.active_page != page {
+                        this.commit_pending_inputs(window, cx);
                         this.cancel_shortcut_recording(cx);
                     }
                     this.active_page = page;

@@ -171,7 +171,8 @@ impl<'de> Deserialize<'de> for UiScale {
             type Value = UiScale;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a UI scale number between 0.8 and 1.5 or a legacy scale preset")
+                formatter
+                    .write_str("a UI scale number between 0.8 and 1.5 or a legacy scale preset")
             }
 
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {

@@ -68,6 +68,8 @@ pub enum AppCommand {
     ResetConfigDefaults,
     OpenSettings,
     CloseSettings,
+    OpenClipboardDetail(String),
+    CloseClipboardDetail,
     OpenDataDir,
     ClearLyricsCache,
     ClearBlackholeHistory,

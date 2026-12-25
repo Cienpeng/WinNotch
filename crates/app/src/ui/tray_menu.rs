@@ -133,8 +133,9 @@ impl TraySubmenu {
             #[cfg(debug_assertions)]
             Self::Debug => DEBUG_OVERRIDES.len(),
         };
-        let submenu_h =
-            CARD_PADDING * 2.0 + (item_count as f32) * 30.0 + ((item_count.saturating_sub(1)) as f32) * 2.0;
+        let submenu_h = CARD_PADDING * 2.0
+            + (item_count as f32) * 30.0
+            + ((item_count.saturating_sub(1)) as f32) * 2.0;
         let max_top = (TRAY_MENU_MAIN_HEIGHT - submenu_h).max(0.0);
         raw_top.min(max_top)
     }
@@ -754,7 +755,11 @@ fn submenu_trigger_row(
                         .text_color(rgba(TEXT_SECONDARY))
                         .child(current_value),
                 )
-                .child(Icon::new(chevron).size(px(13.0)).text_color(rgba(TEXT_SECONDARY))),
+                .child(
+                    Icon::new(chevron)
+                        .size(px(13.0))
+                        .text_color(rgba(TEXT_SECONDARY)),
+                ),
         )
 }
 

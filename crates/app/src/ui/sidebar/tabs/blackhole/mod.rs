@@ -1,83 +1,97 @@
+mod actions;
 mod card;
-mod thumbnails;
+mod ext_badge;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use blackhole::{BlackholeService, StashedFile};
 use core_state::{AppCommand, EventBus, EventRecvError, StateEvent};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AsyncApp, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Styled as _, Task, Window, div,
+    App, AppContext as _, AsyncApp, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point,
+    Render, Styled as _, Subscription, Task, Window, actions as gpui_actions, div,
 };
 
 use crate::state::AppRuntime;
 use card::{CardHandlers, render_file_card};
-use thumbnails::{DecodedThumbnail, ThumbnailCache};
 
 /// Pointer displacement required before starting a native `DoDragDrop` drag-out session.
 const DRAG_START_THRESHOLD_PX: f32 = 6.0;
 
-/// Duration to show transient `已复制` feedback on card/toolbar copy buttons.
-const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
+pub(super) const BLACKHOLE_TAG_EDIT_KEY_CONTEXT: &str = "BlackholeTagEdit";
+
+gpui_actions!(blackhole_tag, [CancelTagEdit]);
+
+/// Registers keyboard shortcuts scoped to File Blackhole inline tag editing (`Esc` cancels edit).
+pub(in crate::ui::sidebar) fn init_keybindings(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        "escape",
+        CancelTagEdit,
+        Some(BLACKHOLE_TAG_EDIT_KEY_CONTEXT),
+    )]);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CopyFeedbackTarget {
+pub(super) enum CopyFeedbackTarget {
     Item(i64),
     All,
 }
 
 /// Interactive File Blackhole management view inside `sidebar_win`.
 pub(in crate::ui::sidebar) struct BlackholeTabView {
-    event_bus: EventBus,
-    service: Option<BlackholeService>,
-    files: Vec<StashedFile>,
-    thumbnails: ThumbnailCache,
-    copied_feedback: Option<CopyFeedbackTarget>,
-    pending_drag: Option<(PathBuf, Point<Pixels>)>,
-    sidebar_visible: bool,
-    dirty: bool,
+    pub(super) event_bus: EventBus,
+    pub(super) service: Option<BlackholeService>,
+    pub(super) files: Vec<StashedFile>,
+    pub(super) copied_feedback: Option<CopyFeedbackTarget>,
+    pub(super) pending_drag: Option<(PathBuf, Point<Pixels>)>,
+    pub(super) editing_tag_id: Option<i64>,
+    pub(super) tag_input: Entity<InputState>,
+    pub(super) sidebar_visible: bool,
+    pub(super) dirty: bool,
+    _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
-    _refresh_task: Option<Task<()>>,
-    _feedback_task: Option<Task<()>>,
+    pub(super) _refresh_task: Option<Task<()>>,
+    pub(super) _feedback_task: Option<Task<()>>,
 }
 
 impl BlackholeTabView {
     /// Initializes the Blackhole tab view from `AppRuntime` and triggers an initial index refresh.
-    pub(in crate::ui::sidebar) fn new(cx: &mut Context<Self>) -> Self {
+    pub(in crate::ui::sidebar) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (event_bus, service) = {
             let runtime = cx.global::<AppRuntime>();
             (runtime.event_bus(), runtime.blackhole_service())
         };
+        let tag_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，留空恢复文件名…"));
+        let tag_sub = cx.subscribe_in(&tag_input, window, |_, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                cx.defer_in(window, |view, _, cx| {
+                    view.save_tag_edit(cx);
+                });
+            }
+        });
         let event_task = Self::spawn_event_listener(&event_bus, cx);
         let mut view = Self {
             event_bus,
             service,
             files: Vec::new(),
-            thumbnails: ThumbnailCache::default(),
             copied_feedback: None,
             pending_drag: None,
+            editing_tag_id: None,
+            tag_input,
             sidebar_visible: true,
             dirty: false,
+            _subscriptions: vec![tag_sub],
             _event_task: event_task,
             _refresh_task: None,
             _feedback_task: None,
         };
         view.refresh_files(cx);
         view
-    }
-
-    pub(super) fn apply_loaded_thumbnails(
-        &mut self,
-        loaded: Vec<DecodedThumbnail>,
-        cx: &mut Context<Self>,
-    ) {
-        self.thumbnails.apply_loaded(loaded, cx);
-        cx.notify();
     }
 
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {
@@ -108,7 +122,6 @@ impl BlackholeTabView {
                                     view.dirty = false;
                                     view.refresh_files(cx);
                                 } else {
-                                    view.thumbnails.ensure_loaded(&view.files, cx);
                                     cx.notify();
                                 }
                             })
@@ -119,9 +132,9 @@ impl BlackholeTabView {
                     }
                     Ok(StateEvent::SidebarVisibilityChanged(false)) => {
                         if this
-                            .update(cx, |view, cx| {
+                            .update(cx, |view, _| {
                                 view.sidebar_visible = false;
-                                view.thumbnails.clear(cx);
+                                view.editing_tag_id = None;
                             })
                             .is_err()
                         {
@@ -136,7 +149,7 @@ impl BlackholeTabView {
                                     view._feedback_task = None;
                                     view.copied_feedback = None;
                                     view.pending_drag = None;
-                                    view.thumbnails.clear(cx);
+                                    view.editing_tag_id = None;
                                     view.dirty = true;
                                 } else if view.dirty && view.sidebar_visible {
                                     view.dirty = false;
@@ -176,152 +189,6 @@ impl BlackholeTabView {
         })
     }
 
-    fn refresh_files(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        self._refresh_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.list_files() })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(files) => {
-                    let active: HashSet<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
-                    let count = files.len();
-                    view.files = files;
-                    view.thumbnails.prune_unused(&active, cx);
-                    view.thumbnails.ensure_loaded(&view.files, cx);
-                    let _ = view
-                        .event_bus
-                        .send_command(AppCommand::SyncBlackholeCount(count));
-                    cx.notify();
-                }
-                Err(err) => {
-                    tracing::warn!(?err, "[blackhole-ui] failed to refresh stashed file list");
-                }
-            });
-        }));
-    }
-
-    fn remove_item(&mut self, id: i64, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.remove_file(id) })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(remaining) => {
-                    let count_changed = remaining != view.files.len();
-                    let _ = view
-                        .event_bus
-                        .send_command(AppCommand::SyncBlackholeCount(remaining));
-                    if !count_changed && view.sidebar_visible {
-                        view.refresh_files(cx);
-                    }
-                }
-                Err(err) => tracing::warn!(?err, id, "[blackhole-ui] failed to remove entry"),
-            });
-        })
-        .detach();
-    }
-
-    fn prune_missing(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.prune_missing() })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok((removed, remaining)) => {
-                    tracing::info!(removed, remaining, "[blackhole-ui] pruned missing entries");
-                    if removed > 0 {
-                        let count_changed = remaining != view.files.len();
-                        let _ = view
-                            .event_bus
-                            .send_command(AppCommand::SyncBlackholeCount(remaining));
-                        if !count_changed && view.sidebar_visible {
-                            view.refresh_files(cx);
-                        }
-                    }
-                }
-                Err(err) => tracing::warn!(?err, "[blackhole-ui] failed to prune missing entries"),
-            });
-        })
-        .detach();
-    }
-
-    fn clear_all(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.clear_all() })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(removed) => {
-                    tracing::info!(removed, "[blackhole-ui] cleared blackhole index");
-                    view.files.clear();
-                    view.thumbnails.clear(cx);
-                    view.copied_feedback = None;
-                    let _ = view
-                        .event_bus
-                        .send_command(AppCommand::SyncBlackholeCount(0));
-                    cx.notify();
-                }
-                Err(err) => tracing::warn!(?err, "[blackhole-ui] failed to clear blackhole index"),
-            });
-        })
-        .detach();
-    }
-
-    fn copy_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        target: CopyFeedbackTarget,
-        cx: &mut Context<Self>,
-    ) {
-        if paths.is_empty() {
-            return;
-        }
-        // Run Win32 clipboard APIs off the UI thread so OpenClipboard retries or
-        // clipboard-update messages never block or re-enter GPUI App borrows.
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { win_platform::copy_files_to_clipboard(&paths) })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(copied) => {
-                    tracing::info!(copied, "[blackhole-ui] copied CF_HDROP files to clipboard");
-                    view.copied_feedback = Some(target);
-                    view._feedback_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-                        cx.background_executor().timer(COPY_FEEDBACK_DURATION).await;
-                        let _ = this.update(cx, |view, cx| {
-                            if view.copied_feedback == Some(target) {
-                                view.copied_feedback = None;
-                                cx.notify();
-                            }
-                        });
-                    }));
-                    cx.notify();
-                }
-                Err(err) => {
-                    tracing::warn!(?err, "[blackhole-ui] failed to copy files to clipboard")
-                }
-            });
-        })
-        .detach();
-    }
-
     fn reveal_path(&self, path: &std::path::Path) {
         if let Err(err) = win_platform::reveal_in_explorer(path) {
             tracing::warn!(
@@ -346,7 +213,6 @@ impl BlackholeTabView {
             return;
         }
         self.pending_drag = None;
-        // Dispatch out through EventBus so blocking DoDragDrop runs outside GPUI borrows.
         if let Err(err) = self
             .event_bus
             .send_command(AppCommand::StartBlackholeDragOut(vec![path]))
@@ -405,7 +271,8 @@ impl BlackholeTabView {
                             .map(|f| f.path.clone())
                             .collect();
                         this.copy_paths(paths, CopyFeedbackTarget::All, cx);
-                    })) as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
+                    }))
+                        as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
                 }),
                 cx,
             )
@@ -438,7 +305,8 @@ impl BlackholeTabView {
             can_clear.then(|| {
                 Box::new(cx.listener(|this, _, _, cx| {
                     this.clear_all(cx);
-                })) as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
+                }))
+                    as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App)>
             }),
             cx,
         ));
@@ -473,12 +341,13 @@ impl Render for BlackholeTabView {
                 .iter()
                 .map(|file| {
                     let id = file.id;
-                    let thumb = self.thumbnails.get(&file.path);
                     let is_copied = self.copied_feedback == Some(CopyFeedbackTarget::Item(id));
+                    let editing_input =
+                        (self.editing_tag_id == Some(id)).then_some(&self.tag_input);
                     render_file_card(
                         file,
-                        thumb,
                         is_copied,
+                        editing_input,
                         CardHandlers {
                             on_drag_press: Box::new(cx.listener(
                                 move |this, ev: &MouseDownEvent, _, _| {
@@ -487,6 +356,24 @@ impl Render for BlackholeTabView {
                                     }
                                 },
                             )),
+                            on_edit_tag: Box::new(cx.listener(move |_, _, window, cx| {
+                                cx.stop_propagation();
+                                cx.defer_in(window, move |this, window, cx| {
+                                    this.begin_tag_edit(id, window, cx);
+                                });
+                            })),
+                            on_confirm_tag: Box::new(cx.listener(|_, _, window, cx| {
+                                cx.stop_propagation();
+                                cx.defer_in(window, |this, _, cx| {
+                                    this.save_tag_edit(cx);
+                                });
+                            })),
+                            on_cancel_tag: Box::new(cx.listener(|_, _, window, cx| {
+                                cx.stop_propagation();
+                                cx.defer_in(window, |this, _, cx| {
+                                    this.cancel_tag_edit(cx);
+                                });
+                            })),
                             on_copy: Box::new(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.pending_drag = None;
@@ -535,6 +422,9 @@ impl Render for BlackholeTabView {
             .size_full()
             .min_h_0()
             .gap_3()
+            .on_action(cx.listener(|this, _: &CancelTagEdit, _, cx| {
+                this.cancel_tag_edit(cx);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 this.handle_mouse_move(ev);
             }))

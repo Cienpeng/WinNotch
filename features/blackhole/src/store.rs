@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 
+use crate::maintenance::{count_readonly, ensure_tag_column, reclaim_sqlite_space};
 use crate::model::{current_time_ms, deduplicate_paths_with_keys, probe_file_with_key};
 use crate::{BlackholeError, IngestSummary, StashedFile};
 
@@ -26,7 +27,8 @@ CREATE TABLE IF NOT EXISTS stashed_files (
     size_bytes  INTEGER NOT NULL,
     is_dir      INTEGER NOT NULL,
     ext         TEXT,
-    added_at_ms INTEGER NOT NULL
+    added_at_ms INTEGER NOT NULL,
+    tag         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_stashed_added_at
     ON stashed_files (added_at_ms DESC, id DESC);
@@ -67,34 +69,7 @@ impl BlackholeService {
 
     /// Counts stashed index rows at `path` in read-only mode (returns `0` if missing).
     pub fn count_readonly(path: &Path) -> Result<usize, BlackholeError> {
-        if !path.is_file() {
-            return Ok(0);
-        }
-        let query_count = |conn: &Connection| -> Result<usize, BlackholeError> {
-            let count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM stashed_files", [], |row| row.get(0))
-                .map_err(|err| BlackholeError::Storage(err.to_string()))?;
-            Ok(count.max(0) as usize)
-        };
-        if let Ok(conn) = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) && let Ok(count) = query_count(&conn)
-        {
-            return Ok(count);
-        }
-        let uri = format!(
-            "file:{}?mode=ro&immutable=1",
-            path.to_string_lossy().replace('\\', "/")
-        );
-        let conn = Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| BlackholeError::Storage(err.to_string()))?;
-        query_count(&conn)
+        count_readonly(path)
     }
 
     /// Creates an isolated in-memory SQLite index (primarily for unit tests).
@@ -109,6 +84,7 @@ impl BlackholeService {
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        ensure_tag_column(&conn)?;
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -228,6 +204,7 @@ impl BlackholeService {
             is_dir_i64: i64,
             ext: Option<String>,
             added_at_ms: i64,
+            tag: Option<String>,
         }
         let raw_rows: Vec<RawRow> = {
             let conn = self
@@ -236,7 +213,7 @@ impl BlackholeService {
                 .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, path, name, size_bytes, is_dir, ext, added_at_ms
+                    "SELECT id, path, name, size_bytes, is_dir, ext, added_at_ms, tag
                      FROM stashed_files
                      ORDER BY added_at_ms DESC, id DESC",
                 )
@@ -252,6 +229,7 @@ impl BlackholeService {
                         is_dir_i64: row.get(4)?,
                         ext: row.get(5)?,
                         added_at_ms: row.get(6)?,
+                        tag: row.get(7)?,
                     })
                 })
                 .map_err(|err| BlackholeError::Storage(err.to_string()))?;
@@ -268,10 +246,15 @@ impl BlackholeService {
             .map(|r| {
                 let path = PathBuf::from(r.path_str);
                 let exists = path.exists();
+                let tag = r.tag.and_then(|raw| {
+                    let trimmed = raw.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                });
                 StashedFile {
                     id: r.id,
                     path,
                     name: r.name,
+                    tag,
                     size_bytes: r.size_i64.max(0) as u64,
                     is_dir: r.is_dir_i64 != 0,
                     ext: r.ext,
@@ -281,6 +264,27 @@ impl BlackholeService {
             })
             .collect();
         Ok(items)
+    }
+
+    /// Updates or clears the custom display `tag` for entry `id`.
+    ///
+    /// Trims surrounding whitespace; blank input clears the tag back to `None`.
+    pub fn set_item_tag(&self, id: i64, tag: Option<String>) -> Result<bool, BlackholeError> {
+        let normalized = tag.and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
+        let rows = conn
+            .execute(
+                "UPDATE stashed_files SET tag = ?1 WHERE id = ?2",
+                params![normalized, id],
+            )
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        Ok(rows > 0)
     }
 
     /// Alias for [`Self::list_files`] kept for Step 2.1a callers.
@@ -393,21 +397,6 @@ impl BlackholeService {
 
         Ok((removed, remaining.max(0) as usize))
     }
-}
-
-fn reclaim_sqlite_space(conn: &Connection) {
-    let auto_vacuum: i64 = conn
-        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-        .unwrap_or(0);
-    let freelist: i64 = conn
-        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if auto_vacuum != 2 && freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-    } else if freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
-    }
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }
 
 #[cfg(test)]

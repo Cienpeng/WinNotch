@@ -55,6 +55,7 @@ pub struct StashedFile {
     pub id: i64,
     pub path: PathBuf,
     pub name: String,
+    pub tag: Option<String>,
     pub size_bytes: u64,
     pub is_dir: bool,
     pub ext: Option<String>,
@@ -63,6 +64,14 @@ pub struct StashedFile {
 }
 
 impl StashedFile {
+    /// Returns the custom `tag` when present and non-empty, otherwise the original file name.
+    pub fn display_name(&self) -> &str {
+        self.tag
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.name)
+    }
+
     /// Returns the UI category derived from directory flag and extension.
     pub fn category(&self) -> FileCategory {
         FileCategory::from_metadata(self.is_dir, self.ext.as_deref())

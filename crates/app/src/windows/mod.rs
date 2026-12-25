@@ -1,6 +1,7 @@
 mod agent_loop;
 mod avoid_loop;
 mod blackhole_loop;
+mod clipboard_detail_window;
 mod clipboard_loop;
 mod feature_sync;
 mod launcher_window;
@@ -38,6 +39,7 @@ pub(crate) fn bootstrap(cx: &mut App) -> Result<()> {
     crate::ui::sidebar::init_keybindings(cx);
     crate::ui::launcher::init_keybindings(cx);
     crate::ui::settings::init_keybindings(cx);
+    crate::ui::clipboard_detail_window::init_keybindings(cx);
     crate::ui::sticker_window::init_keybindings(cx);
     crate::ui::tray_menu::init_keybindings(cx);
 
@@ -459,6 +461,12 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                 CommandOutcome::OpenSettings => {
                     settings_window::open_or_focus_settings(cx).await;
                 }
+                CommandOutcome::OpenClipboardDetail(text) => {
+                    clipboard_detail_window::open_or_update_clipboard_detail(text, cx).await;
+                }
+                CommandOutcome::CloseClipboardDetail => {
+                    clipboard_detail_window::close_clipboard_detail(cx);
+                }
                 CommandOutcome::ShowTrayMenu {
                     x,
                     y,
@@ -513,6 +521,7 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                 }
                 CommandOutcome::Quit => {
                     tray_menu_window::hide_tray_menu(cx);
+                    clipboard_detail_window::close_clipboard_detail(cx);
                     sticker_window::close_all_sticker_windows(cx);
                     cx.update(|app_cx| app_cx.quit());
                     break;

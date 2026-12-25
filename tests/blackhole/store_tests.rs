@@ -155,3 +155,117 @@ fn clear_all_truncates_wal_and_stays_flat_on_repeat_calls() {
     drop(service);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrates_legacy_table_without_tag_column_losslessly() {
+    let dir = make_temp_dir("migrate_tag");
+    let db_path = dir.join("legacy_blackhole.db");
+    let sample = dir.join("legacy.pdf");
+    fs::write(&sample, b"pdf-bytes").expect("write legacy sample");
+
+    {
+        let conn = Connection::open(&db_path).expect("open legacy sqlite");
+        conn.execute_batch(
+            "CREATE TABLE stashed_files (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                path_key    TEXT NOT NULL UNIQUE,
+                path        TEXT NOT NULL,
+                name        TEXT NOT NULL,
+                size_bytes  INTEGER NOT NULL,
+                is_dir      INTEGER NOT NULL,
+                ext         TEXT,
+                added_at_ms INTEGER NOT NULL
+            );",
+        )
+        .expect("create legacy schema");
+        conn.execute(
+            "INSERT INTO stashed_files (path_key, path, name, size_bytes, is_dir, ext, added_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 0, 'pdf', 1000)",
+            params![
+                sample.to_string_lossy().to_lowercase(),
+                sample.to_string_lossy().as_ref(),
+                "legacy.pdf",
+                9_i64,
+            ],
+        )
+        .expect("insert legacy row");
+    }
+
+    let service = BlackholeService::open(&db_path).expect("migrate legacy db");
+    let items = service.list_files().expect("list after migration");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "legacy.pdf");
+    assert_eq!(items[0].tag, None);
+    assert_eq!(items[0].display_name(), "legacy.pdf");
+
+    assert!(
+        service
+            .set_item_tag(items[0].id, Some("  合同扫描件 ".to_owned()))
+            .expect("set tag after migration")
+    );
+    let after = service.list_files().expect("list after tag");
+    assert_eq!(after[0].tag.as_deref(), Some("合同扫描件"));
+    assert_eq!(after[0].display_name(), "合同扫描件");
+
+    drop(service);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn set_item_tag_sets_updates_and_clears_whitespace_to_none() {
+    let dir = make_temp_dir("tag_crud");
+    let sample = dir.join("notes.md");
+    fs::write(&sample, b"# hi").expect("write sample");
+
+    let service = BlackholeService::open_in_memory().expect("open store");
+    service
+        .ingest_paths(std::slice::from_ref(&sample))
+        .expect("ingest");
+    let id = service.list_files().expect("list")[0].id;
+
+    assert!(
+        service
+            .set_item_tag(id, Some("  周报草稿  ".to_owned()))
+            .expect("set tag")
+    );
+    let list = service.list_files().expect("list");
+    assert_eq!(list[0].tag.as_deref(), Some("周报草稿"));
+    assert_eq!(list[0].display_name(), "周报草稿");
+
+    assert!(
+        service
+            .set_item_tag(id, Some("最终周报".to_owned()))
+            .expect("update tag")
+    );
+    let list = service.list_files().expect("list");
+    assert_eq!(list[0].tag.as_deref(), Some("最终周报"));
+    assert_eq!(list[0].display_name(), "最终周报");
+
+    assert!(
+        service
+            .set_item_tag(id, Some("   \t\n ".to_owned()))
+            .expect("clear tag with whitespace")
+    );
+    let list = service.list_files().expect("list");
+    assert_eq!(list[0].tag, None);
+    assert_eq!(list[0].display_name(), "notes.md");
+
+    // Re-setting and clearing with None also works.
+    assert!(
+        service
+            .set_item_tag(id, Some("临时".to_owned()))
+            .expect("re-set tag")
+    );
+    assert!(service.set_item_tag(id, None).expect("clear with None"));
+    let list = service.list_files().expect("list");
+    assert_eq!(list[0].tag, None);
+
+    // Non-existent id returns false cleanly.
+    assert!(
+        !service
+            .set_item_tag(999_999, Some("x".to_owned()))
+            .expect("missing id")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

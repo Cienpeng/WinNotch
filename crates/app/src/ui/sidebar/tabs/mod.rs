@@ -14,7 +14,7 @@ use gpui_kit::{
     transparent_black,
 };
 
-pub(super) use blackhole::BlackholeTabView;
+pub(super) use blackhole::{BlackholeTabView, init_keybindings as init_blackhole_keys};
 pub(super) use clipboard::ClipboardTabView;
 pub(super) use file_lock::FileLockTabView;
 pub(super) use sticker_board::{StickerBoardTabView, init_keybindings as init_sticker_board_keys};
@@ -137,13 +137,13 @@ pub(super) fn render_empty_placeholder(
 
 /// Semantic hover/active color tone for circular sidebar toolbar icon buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ToolbarButtonTone {
+pub(crate) enum ToolbarButtonTone {
     Accent,
     Success,
     Danger,
 }
 
-pub(super) type ToolbarClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type ToolbarClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 fn tone_color(tone: ToolbarButtonTone, is_dark: bool, cx: &App) -> Hsla {
     match tone {
@@ -207,11 +207,7 @@ pub(super) fn render_card_icon_button(
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .hover(move |s| {
-            s.bg(hover_bg)
-                .border_color(hover_border)
-                .text_color(color)
-        })
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(color))
         .active(move |s| {
             s.bg(active_bg)
                 .border_color(active_border)
@@ -224,7 +220,7 @@ pub(super) fn render_card_icon_button(
 
 /// Standalone circular icon button with consistent surface, border, hover, and active feedback.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_toolbar_icon_button(
+pub(crate) fn render_toolbar_icon_button(
     id: impl Into<ElementId>,
     icon: impl Into<IconName>,
     size_px: f32,

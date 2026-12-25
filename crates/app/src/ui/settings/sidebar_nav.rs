@@ -1,8 +1,8 @@
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, WindowControlArea, div, img,
-    px, rgba,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, WindowControlArea, div,
+    img, px, rgba,
 };
 
 use crate::assets::WINNOTCH_BRAND_ICON_PATH;
@@ -15,7 +15,7 @@ const NAV_WIDTH: f32 = 156.0;
 /// Renders the Windows 11 Fluent 2 minimal left navigation sidebar for `settings_win`.
 pub(super) fn render_sidebar_nav(
     active_page: SettingsPage,
-    on_select: impl Fn(SettingsPage, &mut App) + Clone + 'static,
+    on_select: impl Fn(SettingsPage, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
@@ -131,7 +131,7 @@ pub(super) fn render_sidebar_nav(
                     item = item.hover(move |s| s.bg(hover_bg));
                 }
 
-                item.on_click(move |_, _, app_cx| select(page, app_cx))
+                item.on_click(move |_, window, app_cx| select(page, window, app_cx))
                     .child(Icon::new(page.icon()).size(px(16.0)).text_color(if active {
                         accent
                     } else {
