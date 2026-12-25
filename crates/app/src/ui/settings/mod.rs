@@ -14,15 +14,18 @@ use std::time::Duration;
 use agent_status::AgentHookInfo;
 
 use core_state::{
-    AppCommand, AppConfig, CLIPBOARD_MAX_IMAGE_CACHE_MB, CLIPBOARD_MAX_ITEMS,
-    CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, EventBus, EventRecvError, ShortcutId,
-    StateEvent, default_data_dir,
+    AppCommand, AppConfig, AvoidMode, CLIPBOARD_MAX_IMAGE_CACHE_MB, CLIPBOARD_MAX_ITEMS,
+    CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, EventBus, EventRecvError, IdleMode,
+    ShortcutId, StateEvent, UI_SCALE_MAX_FACTOR, UI_SCALE_MIN_FACTOR, UI_SCALE_STEP, UiScale,
+    default_data_dir,
 };
+use gpui_kit::base::StepAction;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions,
 };
 use lyrics::LyricCache;
@@ -90,6 +93,27 @@ pub(super) struct CacheStats {
     pub(super) clipboard_bytes: u64,
 }
 
+/// Typed option entry backing settings mode dropdown selectors.
+#[derive(Clone)]
+pub(super) struct ModeOption<T: Copy + PartialEq + 'static> {
+    value: T,
+    label: &'static str,
+}
+
+impl<T: Copy + PartialEq + 'static> SelectItem for ModeOption<T> {
+    type Value = T;
+
+    fn title(&self) -> SharedString {
+        SharedString::from(self.label)
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+pub(super) type ModeSelectState<T> = SelectState<Vec<ModeOption<T>>>;
+
 /// Independent centered Settings Center window view (`settings_win`).
 pub(crate) struct SettingsWindow {
     config: AppConfig,
@@ -101,8 +125,13 @@ pub(crate) struct SettingsWindow {
     agent_busy: bool,
     recording_shortcut: Option<ShortcutId>,
     shortcut_error: Option<(ShortcutId, String)>,
+    avoid_mode_select: Entity<ModeSelectState<AvoidMode>>,
+    idle_mode_select: Entity<ModeSelectState<IdleMode>>,
+    ui_scale_input: Entity<InputState>,
     clipboard_max_items_input: Entity<InputState>,
     clipboard_image_cache_mb_input: Entity<InputState>,
+    needs_sync_mode_selects: bool,
+    needs_sync_scale_input: bool,
     needs_sync_clipboard_inputs: bool,
     toast: Option<(bool, String)>,
     _subscriptions: Vec<Subscription>,
@@ -119,9 +148,31 @@ impl SettingsWindow {
             let runtime = cx.global::<AppRuntime>();
             (runtime.state().config().clone(), runtime.event_bus())
         };
+        let initial_scale = config.ui_scale().format_value();
         let initial_items = config.features().clipboard_max_items();
         let initial_mb = config.features().clipboard_image_cache_mb();
 
+        let avoid_mode_select = build_mode_select(
+            &AvoidMode::ALL,
+            config.avoid_mode(),
+            AvoidMode::label,
+            window,
+            cx,
+        );
+        let idle_mode_select = build_mode_select(
+            &IdleMode::ALL,
+            config.idle_mode(),
+            IdleMode::label,
+            window,
+            cx,
+        );
+        let ui_scale_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(initial_scale)
+                .min(f64::from(UI_SCALE_MIN_FACTOR))
+                .max(f64::from(UI_SCALE_MAX_FACTOR))
+                .step(f64::from(UI_SCALE_STEP))
+        });
         let clipboard_max_items_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(initial_items.to_string())
@@ -137,6 +188,41 @@ impl SettingsWindow {
                 .step(1.0)
         });
 
+        let avoid_sub = cx.subscribe_in(
+            &avoid_mode_select,
+            window,
+            |view, _, event: &SelectEvent<Vec<ModeOption<AvoidMode>>>, _, _| {
+                if let SelectEvent::Confirm(Some(mode)) = event
+                    && *mode != view.config.avoid_mode()
+                {
+                    dispatch_command(&view.event_bus, AppCommand::SetAvoidMode(*mode));
+                }
+            },
+        );
+        let idle_sub = cx.subscribe_in(
+            &idle_mode_select,
+            window,
+            |view, _, event: &SelectEvent<Vec<ModeOption<IdleMode>>>, _, _| {
+                if let SelectEvent::Confirm(Some(mode)) = event
+                    && *mode != view.config.idle_mode()
+                {
+                    dispatch_command(&view.event_bus, AppCommand::SetIdleMode(*mode));
+                }
+            },
+        );
+        let scale_sub = cx.subscribe_in(
+            &ui_scale_input,
+            window,
+            |view, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    sanitize_decimal_only(state, window, cx);
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    view.commit_ui_scale(window, cx);
+                }
+                _ => {}
+            },
+        );
         let items_sub = cx.subscribe_in(
             &clipboard_max_items_input,
             window,
@@ -181,15 +267,41 @@ impl SettingsWindow {
             agent_busy: false,
             recording_shortcut: None,
             shortcut_error: None,
+            avoid_mode_select,
+            idle_mode_select,
+            ui_scale_input,
             clipboard_max_items_input,
             clipboard_image_cache_mb_input,
+            needs_sync_mode_selects: false,
+            needs_sync_scale_input: false,
             needs_sync_clipboard_inputs: false,
             toast: None,
-            _subscriptions: vec![items_sub, mb_sub],
+            _subscriptions: vec![avoid_sub, idle_sub, scale_sub, items_sub, mb_sub],
             _event_task: event_task,
             _stats_task: None,
             _agent_task: None,
             _toast_task: None,
+        }
+    }
+
+    fn sync_mode_selects(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let avoid = self.config.avoid_mode();
+        if self.avoid_mode_select.read(cx).selected_value() != Some(&avoid) {
+            self.avoid_mode_select
+                .update(cx, |state, cx| state.set_selected_value(&avoid, window, cx));
+        }
+        let idle = self.config.idle_mode();
+        if self.idle_mode_select.read(cx).selected_value() != Some(&idle) {
+            self.idle_mode_select
+                .update(cx, |state, cx| state.set_selected_value(&idle, window, cx));
+        }
+    }
+
+    fn sync_scale_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let scale_str = self.config.ui_scale().format_value();
+        if self.ui_scale_input.read(cx).value().as_ref() != scale_str {
+            self.ui_scale_input
+                .update(cx, |state, cx| state.set_value(scale_str, window, cx));
         }
     }
 
@@ -223,8 +335,56 @@ impl SettingsWindow {
 
     /// Commits any in-progress numeric input edits before closing or navigating away.
     pub(crate) fn commit_pending_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_ui_scale(window, cx);
         self.commit_clipboard_max_items(window, cx);
         self.commit_clipboard_image_cache_mb(window, cx);
+    }
+
+    fn commit_ui_scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.config.ui_scale();
+        let raw = self.ui_scale_input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        let target = if trimmed.is_empty() {
+            current
+        } else {
+            trimmed
+                .parse::<f32>()
+                .map(UiScale::from_factor)
+                .unwrap_or(current)
+        };
+        let normalized = target.format_value();
+        if raw != normalized {
+            self.ui_scale_input
+                .update(cx, |s, cx| s.set_value(normalized, window, cx));
+        }
+        if target != current {
+            dispatch_command(&self.event_bus, AppCommand::SetUiScale(target));
+        }
+    }
+
+    fn step_ui_scale(&mut self, action: StepAction, window: &mut Window, cx: &mut Context<Self>) {
+        let base = self
+            .ui_scale_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<f32>()
+            .map(UiScale::from_factor)
+            .unwrap_or_else(|_| self.config.ui_scale());
+        let next = match action {
+            StepAction::Increment => base.increment(),
+            StepAction::Decrement => base.decrement(),
+        };
+        let next_str = next.format_value();
+        self.ui_scale_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if state.value().as_ref() != next_str {
+                state.set_value(next_str, window, cx);
+            }
+        });
+        if next != self.config.ui_scale() {
+            dispatch_command(&self.event_bus, AppCommand::SetUiScale(next));
+        }
     }
 
     fn commit_clipboard_max_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,6 +510,9 @@ impl SettingsWindow {
                     Ok(StateEvent::ConfigChanged(next)) => {
                         if this
                             .update(cx, |view, cx| {
+                                let mode_changed = view.config.avoid_mode() != next.avoid_mode()
+                                    || view.config.idle_mode() != next.idle_mode();
+                                let scale_changed = view.config.ui_scale() != next.ui_scale();
                                 let limits_changed = view.config.features().clipboard_max_items()
                                     != next.features().clipboard_max_items()
                                     || view.config.features().clipboard_image_cache_mb()
@@ -358,6 +521,12 @@ impl SettingsWindow {
                                     != next.features().agent_status()
                                     || view.config.agent().port() != next.agent().port();
                                 view.config = next;
+                                if mode_changed {
+                                    view.needs_sync_mode_selects = true;
+                                }
+                                if scale_changed {
+                                    view.needs_sync_scale_input = true;
+                                }
                                 if limits_changed {
                                     view.needs_sync_clipboard_inputs = true;
                                 }
@@ -411,6 +580,49 @@ pub(super) fn dispatch_command(event_bus: &EventBus, cmd: AppCommand) {
     }
 }
 
+fn build_mode_select<T: Copy + PartialEq + 'static>(
+    items: &[T],
+    active: T,
+    label_of: impl Fn(T) -> &'static str,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) -> Entity<ModeSelectState<T>> {
+    let selected_index = items
+        .iter()
+        .position(|item| *item == active)
+        .map(IndexPath::new);
+    let options: Vec<ModeOption<T>> = items
+        .iter()
+        .copied()
+        .map(|value| ModeOption {
+            value,
+            label: label_of(value),
+        })
+        .collect();
+    cx.new(|cx| SelectState::new(options, selected_index, window, cx))
+}
+
+fn sanitize_decimal_only(
+    state: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) {
+    let raw = state.read(cx).value().to_string();
+    let mut seen_dot = false;
+    let mut sanitized = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_digit() {
+            sanitized.push(ch);
+        } else if ch == '.' && !seen_dot {
+            seen_dot = true;
+            sanitized.push(ch);
+        }
+    }
+    if sanitized != raw {
+        state.update(cx, |s, cx| s.set_value(sanitized, window, cx));
+    }
+}
+
 fn sanitize_digits_only(
     state: &Entity<InputState>,
     window: &mut Window,
@@ -455,6 +667,14 @@ fn commit_bounded_u64_input(
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_sync_mode_selects {
+            self.needs_sync_mode_selects = false;
+            self.sync_mode_selects(window, cx);
+        }
+        if self.needs_sync_scale_input {
+            self.needs_sync_scale_input = false;
+            self.sync_scale_input(window, cx);
+        }
         if self.needs_sync_clipboard_inputs {
             self.needs_sync_clipboard_inputs = false;
             self.sync_clipboard_limit_inputs(window, cx);
@@ -480,8 +700,22 @@ impl Render for SettingsWindow {
 
         let content_inner = match self.active_page {
             SettingsPage::General => {
-                general_page::render_general_page(&self.config, &self.event_bus, cx)
-                    .into_any_element()
+                let scale_entity = cx.entity();
+                general_page::render_general_page(
+                    &self.config,
+                    &self.avoid_mode_select,
+                    &self.idle_mode_select,
+                    &self.ui_scale_input,
+                    move |action, window, app_cx| {
+                        scale_entity.update(app_cx, |view, cx| {
+                            view.step_ui_scale(action, window, cx);
+                        });
+                    },
+                    &self.event_bus,
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }
             SettingsPage::Features => features_page::render_features_page(
                 &self.config,

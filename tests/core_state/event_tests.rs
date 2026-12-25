@@ -12,11 +12,20 @@ fn commands_and_events_flow_through_bus() {
         AppCommand::SetAvoidMode(AvoidMode::AlwaysVisible)
     );
 
-    bus.send_command(AppCommand::SetUiScale(UiScale::X130))
+    bus.send_command(AppCommand::SetUiScale(UiScale::from_tenths(13)))
         .expect("scale command send should succeed");
     assert_eq!(
         cmd_rx.try_recv().expect("scale command should be queued"),
-        AppCommand::SetUiScale(UiScale::X130)
+        AppCommand::SetUiScale(UiScale::from_tenths(13))
+    );
+
+    bus.send_command(AppCommand::SetDarkMode(true))
+        .expect("dark mode command send should succeed");
+    assert_eq!(
+        cmd_rx
+            .try_recv()
+            .expect("dark mode command should be queued"),
+        AppCommand::SetDarkMode(true)
     );
 
     bus.send_command(AppCommand::SetNotchState(NotchState::MediaPlaying))

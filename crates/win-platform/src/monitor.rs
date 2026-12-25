@@ -22,6 +22,64 @@ use windows::core::BOOL;
 #[cfg(target_os = "windows")]
 const STANDARD_DPI: f32 = 96.0;
 
+/// Logical dimensions of a shadow-padded custom tray popup canvas with an adjacent submenu slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrayMenuLayout {
+    main_width: f32,
+    main_height: f32,
+    submenu_width: f32,
+    submenu_gap: f32,
+    pad_x: f32,
+    pad_top: f32,
+    pad_bottom: f32,
+}
+
+impl TrayMenuLayout {
+    /// Creates a [`TrayMenuLayout`] with the main card, submenu slot, and shadow padding dimensions.
+    pub const fn new(
+        main_width: f32,
+        main_height: f32,
+        submenu_width: f32,
+        submenu_gap: f32,
+        pad_x: f32,
+        pad_top: f32,
+        pad_bottom: f32,
+    ) -> Self {
+        Self {
+            main_width,
+            main_height,
+            submenu_width,
+            submenu_gap,
+            pad_x,
+            pad_top,
+            pad_bottom,
+        }
+    }
+
+    /// Total logical width of the transparent popup canvas.
+    pub fn canvas_width(&self) -> f32 {
+        self.pad_x * 2.0 + self.submenu_width + self.submenu_gap + self.main_width
+    }
+
+    /// Total logical height of the transparent popup canvas.
+    pub fn canvas_height(&self) -> f32 {
+        self.pad_top + self.main_height + self.pad_bottom
+    }
+}
+
+/// Resolved submenu placement side for a positioned tray popup menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrayMenuPlacement {
+    submenu_on_right: bool,
+}
+
+impl TrayMenuPlacement {
+    /// Returns `true` when the flyout submenu should open on the right side of the main menu card.
+    pub const fn submenu_on_right(self) -> bool {
+        self.submenu_on_right
+    }
+}
+
 /// Physical bounds, work area, and DPI scale factor for a display monitor.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +185,59 @@ impl MonitorInfo {
             physical_h,
         )
     }
+
+    /// Computes the physical window rectangle and submenu side for a custom tray popup anchored
+    /// near `(cursor_x, cursor_y)` while staying cleanly inside this monitor's work area.
+    pub fn tray_menu_popup_rect(
+        &self,
+        cursor_x: i32,
+        cursor_y: i32,
+        layout: TrayMenuLayout,
+    ) -> (PhysicalRect, TrayMenuPlacement) {
+        let main_w_px = self.logical_to_physical(layout.main_width).max(1);
+        let main_h_px = self.logical_to_physical(layout.main_height).max(1);
+        let sub_slot_px = self
+            .logical_to_physical(layout.submenu_width + layout.submenu_gap)
+            .max(0);
+        let pad_x_px = self.logical_to_physical(layout.pad_x);
+        let pad_top_px = self.logical_to_physical(layout.pad_top);
+        let canvas_w_px = self.logical_to_physical(layout.canvas_width()).max(1);
+        let canvas_h_px = self.logical_to_physical(layout.canvas_height()).max(1);
+        let margin_px = self.logical_to_physical(8.0);
+
+        let work_left = self.work_area.x;
+        let work_top = self.work_area.y;
+        let work_right = self.work_area.x + self.work_area.width;
+        let work_bottom = self.work_area.y + self.work_area.height;
+
+        let min_card_x = work_left + margin_px;
+        let max_card_x = (work_right - margin_px - main_w_px).max(min_card_x);
+        let card_x = (cursor_x - main_w_px / 2).clamp(min_card_x, max_card_x);
+
+        let submenu_on_right = (card_x - work_left) < (sub_slot_px + margin_px);
+
+        let work_mid_y = work_top + self.work_area.height / 2;
+        let min_card_y = work_top + margin_px;
+        let max_card_y = (work_bottom - margin_px - main_h_px).max(min_card_y);
+        let card_y = if cursor_y >= work_mid_y {
+            let anchor_bottom = cursor_y.min(work_bottom - margin_px);
+            (anchor_bottom - main_h_px).clamp(min_card_y, max_card_y)
+        } else {
+            cursor_y.clamp(min_card_y, max_card_y)
+        };
+
+        let win_x = if submenu_on_right {
+            card_x - pad_x_px
+        } else {
+            card_x - pad_x_px - sub_slot_px
+        };
+        let win_y = card_y - pad_top_px;
+
+        (
+            PhysicalRect::new(win_x, win_y, canvas_w_px, canvas_h_px),
+            TrayMenuPlacement { submenu_on_right },
+        )
+    }
 }
 
 /// Enumerates all active display monitors with per-monitor DPI scale factors.
@@ -173,6 +284,53 @@ pub fn monitor_for_window(handle: PlatformWindowHandle) -> Result<MonitorInfo, W
     #[cfg(not(target_os = "windows"))]
     {
         let _ = handle;
+        Err(WinPlatformError::UnsupportedPlatform)
+    }
+}
+
+/// Returns monitor metadata for the display containing physical screen coordinate `(x, y)`.
+pub fn monitor_for_point(x: i32, y: i32) -> Result<MonitorInfo, WinPlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        let hmon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY) };
+        read_monitor_info(hmon)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (x, y);
+        Err(WinPlatformError::UnsupportedPlatform)
+    }
+}
+
+/// Positions a custom shadow-padded tray popup menu near `(cursor_x, cursor_y)` on its monitor.
+pub fn position_tray_menu_popup(
+    handle: PlatformWindowHandle,
+    cursor_x: i32,
+    cursor_y: i32,
+    layout: TrayMenuLayout,
+) -> Result<TrayMenuPlacement, WinPlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = to_hwnd(handle)?;
+        let monitor = monitor_for_point(cursor_x, cursor_y).or_else(|_| primary_monitor())?;
+        let (rect, placement) = monitor.tray_menu_popup_rect(cursor_x, cursor_y, layout);
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            )
+            .map_err(|err| WinPlatformError::PlatformCallFailed(err.to_string()))?;
+        }
+        Ok(placement)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, cursor_x, cursor_y, layout);
         Err(WinPlatformError::UnsupportedPlatform)
     }
 }

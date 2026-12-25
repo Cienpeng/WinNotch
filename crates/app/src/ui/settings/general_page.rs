@@ -1,20 +1,28 @@
-use core_state::{AppCommand, AppConfig, AvoidMode, EventBus, IdleMode, UiScale};
+use core_state::{AppCommand, AppConfig, AvoidMode, EventBus, IdleMode};
+use gpui_kit::base::StepAction;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window};
 
-use super::components::{page_header, section_card, segmented_options, setting_row, toggle_switch};
-use super::dispatch_command;
+use super::components::{
+    mode_select, page_header, scale_spinbox, section_card, setting_row, toggle_switch,
+};
+use super::{ModeSelectState, dispatch_command};
 
 /// Renders the `常规与外观` settings page.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_general_page(
     config: &AppConfig,
+    avoid_mode_select: &Entity<ModeSelectState<AvoidMode>>,
+    idle_mode_select: &Entity<ModeSelectState<IdleMode>>,
+    ui_scale_input: &Entity<InputState>,
+    on_step_scale: impl Fn(StepAction, &mut Window, &mut App) + 'static,
     event_bus: &EventBus,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
     let bus_autostart = event_bus.clone();
-    let bus_avoid = event_bus.clone();
-    let bus_idle = event_bus.clone();
-    let bus_scale = event_bus.clone();
+    let bus_dark_mode = event_bus.clone();
     let bus_browser = event_bus.clone();
 
     v_flex()
@@ -34,42 +42,27 @@ pub(super) fn render_general_page(
         .child(
             section_card(cx)
                 .child(setting_row(
-                    "顶部防冲突模式",
-                    segmented_options(
-                        "set-avoid",
-                        &AvoidMode::ALL,
-                        config.avoid_mode(),
-                        AvoidMode::label,
-                        move |mode| dispatch_command(&bus_avoid, AppCommand::SetAvoidMode(mode)),
-                        cx,
-                    )
+                    "暗色模式",
+                    toggle_switch("set-dark-mode", config.dark_mode(), false, move |next| {
+                        dispatch_command(&bus_dark_mode, AppCommand::SetDarkMode(next));
+                    })
                     .into_any_element(),
+                    cx,
+                ))
+                .child(setting_row(
+                    "顶部防冲突模式",
+                    mode_select("set-avoid", "顶部防冲突模式", avoid_mode_select)
+                        .into_any_element(),
                     cx,
                 ))
                 .child(setting_row(
                     "无音乐待机形态",
-                    segmented_options(
-                        "set-idle",
-                        &IdleMode::ALL,
-                        config.idle_mode(),
-                        IdleMode::label,
-                        move |mode| dispatch_command(&bus_idle, AppCommand::SetIdleMode(mode)),
-                        cx,
-                    )
-                    .into_any_element(),
+                    mode_select("set-idle", "无音乐待机形态", idle_mode_select).into_any_element(),
                     cx,
                 ))
                 .child(setting_row(
                     "界面缩放",
-                    segmented_options(
-                        "set-scale",
-                        &UiScale::ALL,
-                        config.ui_scale(),
-                        UiScale::label,
-                        move |scale| dispatch_command(&bus_scale, AppCommand::SetUiScale(scale)),
-                        cx,
-                    )
-                    .into_any_element(),
+                    scale_spinbox(ui_scale_input, on_step_scale, window, cx).into_any_element(),
                     cx,
                 )),
         )

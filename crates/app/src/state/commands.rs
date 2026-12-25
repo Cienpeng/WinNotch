@@ -19,9 +19,6 @@ impl AppRuntime {
         match command {
             AppCommand::SetAvoidMode(mode) => {
                 if self.state.set_avoid_mode(mode) {
-                    if let Some(tray) = &self.tray {
-                        tray.sync_avoid_mode(mode);
-                    }
                     self.publish_config_changed();
                     return CommandOutcome::ConfigEffects(Box::new(self.save_only_effects()));
                 }
@@ -29,9 +26,6 @@ impl AppRuntime {
             }
             AppCommand::SetIdleMode(mode) => {
                 if self.state.set_idle_mode(mode) {
-                    if let Some(tray) = &self.tray {
-                        tray.sync_idle_mode(mode);
-                    }
                     self.publish_config_changed();
                     return CommandOutcome::ConfigEffects(Box::new(ConfigSideEffects {
                         save_config: Some(self.state.config().clone()),
@@ -43,13 +37,21 @@ impl AppRuntime {
             }
             AppCommand::SetUiScale(scale) => {
                 if self.state.set_ui_scale(scale) {
-                    if let Some(tray) = &self.tray {
-                        tray.sync_ui_scale(scale);
-                    }
                     self.publish_config_changed();
                     return CommandOutcome::ConfigEffects(Box::new(ConfigSideEffects {
                         save_config: Some(self.state.config().clone()),
                         rescale_notch: true,
+                        ..Default::default()
+                    }));
+                }
+                CommandOutcome::None
+            }
+            AppCommand::SetDarkMode(enabled) => {
+                if self.state.set_dark_mode(enabled) {
+                    self.publish_config_changed();
+                    return CommandOutcome::ConfigEffects(Box::new(ConfigSideEffects {
+                        save_config: Some(self.state.config().clone()),
+                        sync_dark_mode: Some(enabled),
                         ..Default::default()
                     }));
                 }
@@ -145,6 +147,16 @@ impl AppRuntime {
             AppCommand::ResetConfigDefaults => self.apply_reset_defaults(),
             AppCommand::OpenSettings => CommandOutcome::OpenSettings,
             AppCommand::CloseSettings => CommandOutcome::CloseSettings,
+            AppCommand::ShowTrayMenu {
+                x,
+                y,
+                from_left_click,
+            } => CommandOutcome::ShowTrayMenu {
+                x,
+                y,
+                from_left_click,
+            },
+            AppCommand::HideTrayMenu => CommandOutcome::HideTrayMenu,
             AppCommand::OpenDataDir => CommandOutcome::OpenDataDir,
             AppCommand::ClearLyricsCache => CommandOutcome::ClearLyricsCache,
             AppCommand::ClearBlackholeHistory => CommandOutcome::ClearBlackholeHistory,
@@ -321,9 +333,6 @@ impl AppRuntime {
             return CommandOutcome::None;
         }
         let features = *self.state.config().features();
-        if let Some(tray) = &self.tray {
-            tray.sync_feature_toggles(&features);
-        }
         let mut effects = ConfigSideEffects {
             save_config: Some(self.state.config().clone()),
             sync_hotkeys: Some(hotkey_bindings_for(&features)),
@@ -410,12 +419,6 @@ impl AppRuntime {
         let prev_notch_state = self.state.notch_state();
         let changed = self.state.reset_config_defaults();
         let cfg = self.state.config().clone();
-        if let Some(tray) = &self.tray {
-            tray.sync_avoid_mode(cfg.avoid_mode());
-            tray.sync_idle_mode(cfg.idle_mode());
-            tray.sync_ui_scale(cfg.ui_scale());
-            tray.sync_feature_toggles(cfg.features());
-        }
         self.apply_smtc_filter(cfg.ignore_browser_sessions());
         if let Some(ctrl) = &self.media_controller {
             let _ = ctrl.set_paused(!cfg.features().media_lyrics());
@@ -440,6 +443,7 @@ impl AppRuntime {
                 cfg.features().clipboard_image_cache_mb(),
             )),
             rescale_notch: true,
+            sync_dark_mode: Some(cfg.dark_mode()),
             set_autostart: prev_auto_start.then_some(false),
             sync_telemetry: Some(cfg.needs_telemetry()),
             sync_agent_server: Some(cfg.features().agent_status()),
@@ -479,9 +483,6 @@ impl AppRuntime {
         if !self.state.set_debug_notch_override(override_state) {
             return;
         }
-        if let Some(tray) = &self.tray {
-            tray.sync_debug_override(override_state);
-        }
         self.event_bus
             .publish_event(StateEvent::DebugNotchOverrideChanged(override_state));
         if self.state.notch_state() != prev {
@@ -497,9 +498,6 @@ impl AppRuntime {
     }
 
     fn sync_sidebar_change(&self, open: bool) {
-        if let Some(tray) = &self.tray {
-            tray.sync_sidebar_open(open);
-        }
         self.event_bus
             .publish_event(StateEvent::SidebarVisibilityChanged(open));
     }

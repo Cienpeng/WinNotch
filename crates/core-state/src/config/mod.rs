@@ -24,7 +24,10 @@ pub use features::{
     CLIPBOARD_MAX_ITEMS, CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, FeatureId,
     FeatureToggles,
 };
-pub use general::{AvoidMode, GeneralConfig, IdleMode, UiScale};
+pub use general::{
+    AvoidMode, GeneralConfig, IdleMode, UI_SCALE_DEFAULT_TENTHS, UI_SCALE_MAX_FACTOR,
+    UI_SCALE_MAX_TENTHS, UI_SCALE_MIN_FACTOR, UI_SCALE_MIN_TENTHS, UI_SCALE_STEP, UiScale,
+};
 pub use hover::{HoverAction, HoverConfig};
 pub use pet::{DEFAULT_PET_SKIN_ID, PetConfig};
 pub use shortcuts::{
@@ -199,9 +202,25 @@ impl AppConfig {
         self
     }
 
-    /// Updates the UI scale preset in place.
+    /// Updates the UI scale in place.
     pub fn set_ui_scale(&mut self, scale: UiScale) {
         self.general.set_ui_scale(scale);
+    }
+
+    /// Returns whether dark mode is enabled for the sidebar and settings windows.
+    pub fn dark_mode(&self) -> bool {
+        self.general.dark_mode()
+    }
+
+    /// Returns a copy with `dark_mode` replaced.
+    pub fn with_dark_mode(mut self, enabled: bool) -> Self {
+        self.general.set_dark_mode(enabled);
+        self
+    }
+
+    /// Updates whether dark mode is enabled.
+    pub fn set_dark_mode(&mut self, enabled: bool) {
+        self.general.set_dark_mode(enabled);
     }
 
     /// Returns whether non-music browser SMTC sessions should be ignored.

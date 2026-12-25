@@ -59,8 +59,8 @@ pub(crate) fn open_sidebar_window(
 }
 
 /// Configures `sidebar_win` styles without docking (caller invokes `dock_and_show_sidebar` once).
-pub(crate) fn apply_sidebar_platform(hwnd: PlatformWindowHandle) {
-    if let Err(err) = win_platform::configure_sidebar_window(hwnd) {
+pub(crate) fn apply_sidebar_platform(hwnd: PlatformWindowHandle, dark_mode: bool) {
+    if let Err(err) = win_platform::configure_sidebar_window(hwnd, dark_mode) {
         tracing::warn!(?err, "failed to configure sidebar_win HWND styles");
     }
 }
@@ -126,14 +126,17 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
     let open_task = cx.update(|app_cx| open_sidebar_window(false, app_cx));
     match open_task.await {
         Ok((handle, view)) => {
-            let platform_handle = cx.update(|app_cx| {
+            let (platform_handle, dark_mode) = cx.update(|app_cx| {
                 app_cx.update_global::<AppRuntime, _>(|runtime, _| {
                     runtime.set_sidebar_window(handle, view.clone());
-                    runtime.sidebar_platform_handle()
+                    (
+                        runtime.sidebar_platform_handle(),
+                        runtime.state().config().dark_mode(),
+                    )
                 })
             });
             if let Some(hwnd) = platform_handle {
-                apply_sidebar_platform(hwnd);
+                apply_sidebar_platform(hwnd, dark_mode);
                 dock_and_show_sidebar(hwnd);
             }
             cx.update(|app_cx| {

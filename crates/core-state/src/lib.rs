@@ -10,7 +10,9 @@ pub use config::{
     DEFAULT_AGENT_PORT, DEFAULT_AGENT_STALE_WORKING_SECS, DEFAULT_LAUNCHER_SHORTCUT,
     DEFAULT_PET_SKIN_ID, DEFAULT_PIN_SHORTCUT, DEFAULT_SIDEBAR_SHORTCUT, FeatureId, FeatureToggles,
     GeneralConfig, HoverAction, HoverConfig, IdleMode, ParsedShortcut, PetConfig, ShortcutId,
-    ShortcutsConfig, UiScale, default_config_path, default_data_dir,
+    ShortcutsConfig, UI_SCALE_DEFAULT_TENTHS, UI_SCALE_MAX_FACTOR, UI_SCALE_MAX_TENTHS,
+    UI_SCALE_MIN_FACTOR, UI_SCALE_MIN_TENTHS, UI_SCALE_STEP, UiScale, default_config_path,
+    default_data_dir,
 };
 pub use error::CoreStateError;
 pub use event::{

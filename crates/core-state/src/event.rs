@@ -40,8 +40,15 @@ pub enum AppCommand {
     SetAvoidMode(AvoidMode),
     SetIdleMode(IdleMode),
     SetUiScale(UiScale),
+    SetDarkMode(bool),
     SetIgnoreBrowserSessions(bool),
     SetAutoStart(bool),
+    ShowTrayMenu {
+        x: i32,
+        y: i32,
+        from_left_click: bool,
+    },
+    HideTrayMenu,
     SyncAutoStartResult {
         enabled: bool,
         error: Option<String>,

@@ -33,6 +33,7 @@ use crate::tray::TrayController;
 use crate::ui::launcher::LauncherView;
 use crate::ui::settings::SettingsWindow;
 use crate::ui::sidebar::SidebarView;
+use crate::ui::tray_menu::TrayMenuView;
 use metrics::{build_track_query, log_if_switched_to_idle};
 
 /// Side effects emitted by config mutations to run outside GPUI `App` borrows.
@@ -52,6 +53,7 @@ pub(crate) struct ConfigSideEffects {
     pub(crate) ensure_launcher_service: bool,
     pub(crate) ensure_pin_service: bool,
     pub(crate) rescale_notch: bool,
+    pub(crate) sync_dark_mode: Option<bool>,
     pub(crate) set_autostart: Option<bool>,
     pub(crate) sync_telemetry: Option<bool>,
     pub(crate) sync_agent_server: Option<bool>,
@@ -76,6 +78,12 @@ pub(crate) enum CommandOutcome {
     DismissActiveAgent,
     OpenSettings,
     CloseSettings,
+    ShowTrayMenu {
+        x: i32,
+        y: i32,
+        from_left_click: bool,
+    },
+    HideTrayMenu,
     OpenDataDir,
     ClearLyricsCache,
     ClearBlackholeHistory,
@@ -119,11 +127,16 @@ pub(crate) struct AppRuntime {
     launcher_view: Option<Entity<LauncherView>>,
     settings_window: Option<AnyWindowHandle>,
     settings_view: Option<Entity<SettingsWindow>>,
+    tray_menu_window: Option<AnyWindowHandle>,
+    tray_menu_view: Option<Entity<TrayMenuView>>,
+    tray_menu_open: bool,
+    tray_menu_last_hidden: Option<Instant>,
     sticker_windows: HashMap<String, AnyWindowHandle>,
     notch_platform_handle: Option<PlatformWindowHandle>,
     sidebar_platform_handle: Option<PlatformWindowHandle>,
     launcher_platform_handle: Option<PlatformWindowHandle>,
     settings_platform_handle: Option<PlatformWindowHandle>,
+    tray_menu_platform_handle: Option<PlatformWindowHandle>,
     pub(super) notch_monitor: Option<MonitorInfo>,
     pub(super) notch_window_rect: Option<PhysicalRect>,
     pub(super) notch_hit_rect: Option<PhysicalRect>,
@@ -201,11 +214,16 @@ impl AppRuntime {
             launcher_view: None,
             settings_window: None,
             settings_view: None,
+            tray_menu_window: None,
+            tray_menu_view: None,
+            tray_menu_open: false,
+            tray_menu_last_hidden: None,
             sticker_windows: HashMap::new(),
             notch_platform_handle: None,
             sidebar_platform_handle: None,
             launcher_platform_handle: None,
             settings_platform_handle: None,
+            tray_menu_platform_handle: None,
             notch_monitor: None,
             notch_window_rect: None,
             notch_hit_rect: None,
@@ -335,6 +353,49 @@ impl AppRuntime {
         self.settings_platform_handle = None;
         self.settings_view = None;
         self.settings_window.take()
+    }
+
+    /// Stores the `tray_menu_win` GPUI handle and root `TrayMenuView` entity once opened.
+    pub(crate) fn set_tray_menu_window(
+        &mut self,
+        handle: AnyWindowHandle,
+        view: Entity<TrayMenuView>,
+    ) {
+        self.tray_menu_window = Some(handle);
+        self.tray_menu_view = Some(view);
+    }
+
+    /// Stores the `tray_menu_win` native handle wrapper.
+    pub(crate) fn set_tray_menu_platform_handle(&mut self, handle: PlatformWindowHandle) {
+        self.tray_menu_platform_handle = Some(handle);
+    }
+
+    /// Returns the `tray_menu_win` native handle wrapper, if bound.
+    pub(crate) fn tray_menu_platform_handle(&self) -> Option<PlatformWindowHandle> {
+        self.tray_menu_platform_handle
+    }
+
+    /// Returns the tracked `tray_menu_win` handle and view entity, if any.
+    pub(crate) fn tray_menu_window(&self) -> Option<(AnyWindowHandle, Entity<TrayMenuView>)> {
+        Some((self.tray_menu_window?, self.tray_menu_view.clone()?))
+    }
+
+    /// Returns whether the custom tray popup menu is currently visible.
+    pub(crate) fn is_tray_menu_open(&self) -> bool {
+        self.tray_menu_open
+    }
+
+    /// Returns the timestamp when the custom tray popup menu was last hidden.
+    pub(crate) fn tray_menu_last_hidden(&self) -> Option<Instant> {
+        self.tray_menu_last_hidden
+    }
+
+    /// Updates custom tray popup visibility and optional hide timestamp.
+    pub(crate) fn set_tray_menu_open(&mut self, open: bool, hidden_at: Option<Instant>) {
+        self.tray_menu_open = open;
+        if let Some(ts) = hidden_at {
+            self.tray_menu_last_hidden = Some(ts);
+        }
     }
 
     /// Stores the `launcher_win` GPUI handle and root `LauncherView` entity once opened.

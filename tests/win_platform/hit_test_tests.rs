@@ -42,3 +42,28 @@ fn centered_top_drag_hotzone_uses_8px_height_and_centers_horizontally() {
         PhysicalRect::new(0, 0, 2560, 8)
     );
 }
+
+#[test]
+fn popup_dismiss_tracker_closes_on_outside_click_even_without_foreground() {
+    let mut tracker = PopupDismissTracker::new();
+    // Initial sample while opening click is still held: never dismisses prematurely.
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(false, true, false), false));
+    // Release of opening click.
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(false, false, false), false));
+    // Clicking inside the popup stays open.
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(false, true, true), true));
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(false, false, true), true));
+    // Clicking anywhere outside dismisses immediately even when foreground was never acquired.
+    assert!(tracker.should_dismiss(PopupDismissSnapshot::new(false, true, false), true));
+}
+
+#[test]
+fn popup_dismiss_tracker_closes_on_foreground_loss_after_settle() {
+    let mut tracker = PopupDismissTracker::new();
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(true, false, false), false));
+    // Brief foreground flicker during initial settle does not prematurely close.
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(false, false, false), false));
+    // After settle, acquiring foreground then losing it (e.g. Alt+Tab) closes immediately.
+    assert!(!tracker.should_dismiss(PopupDismissSnapshot::new(true, false, false), true));
+    assert!(tracker.should_dismiss(PopupDismissSnapshot::new(false, false, false), true));
+}

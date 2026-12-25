@@ -23,13 +23,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsIconic, MA_NOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ERASEBKGND,
-    WM_MOUSEACTIVATE, WM_NCDESTROY, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, MA_NOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCDESTROY, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 #[cfg(target_os = "windows")]
@@ -68,32 +68,60 @@ pub fn configure_notch_window(handle: PlatformWindowHandle) -> Result<(), WinPla
 }
 
 /// Configures `sidebar_win` (`TOPMOST | TOOLWINDOW`, no taskbar/Alt+Tab, `Esc`-focusable, Acrylic glass).
-pub fn configure_sidebar_window(handle: PlatformWindowHandle) -> Result<(), WinPlatformError> {
-    configure_floating_acrylic_window(handle)
+pub fn configure_sidebar_window(
+    handle: PlatformWindowHandle,
+    is_dark: bool,
+) -> Result<(), WinPlatformError> {
+    configure_floating_acrylic_window(handle, is_dark)
+}
+
+/// Updates the DWM dark/light backdrop mode on an existing `sidebar_win` HWND.
+pub fn apply_sidebar_window_theme(
+    handle: PlatformWindowHandle,
+    is_dark: bool,
+) -> Result<(), WinPlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = to_hwnd(handle)?;
+        apply_dwm_dark_mode_hwnd(hwnd, is_dark);
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, is_dark);
+        Err(WinPlatformError::UnsupportedPlatform)
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
 const SETTINGS_BORDER_COLORREF: u32 = rgb_to_colorref(0xD6, 0xDC, 0xE5);
+#[cfg(any(target_os = "windows", test))]
+const SETTINGS_DARK_BORDER_COLORREF: u32 = rgb_to_colorref(0x36, 0x3A, 0x44);
 
 #[cfg(any(target_os = "windows", test))]
 const fn rgb_to_colorref(r: u8, g: u8, b: u8) -> u32 {
     (b as u32) << 16 | (g as u32) << 8 | r as u32
 }
 
-/// Applies Win11 rounded corners, a soft 1px light border, and light-mode DWM chrome to
+/// Applies Win11 rounded corners, a soft 1px border, and theme-matched DWM chrome to
 /// `settings_win` while keeping `WS_CAPTION` intact so `WM_NCCALCSIZE` and `HTCAPTION` drag work.
-pub fn configure_settings_window(handle: PlatformWindowHandle) -> Result<(), WinPlatformError> {
+pub fn configure_settings_window(
+    handle: PlatformWindowHandle,
+    is_dark: bool,
+) -> Result<(), WinPlatformError> {
+    apply_settings_window_theme(handle, is_dark)
+}
+
+/// Updates Win11 DWM immersive dark mode, rounded corners, and border tint on `settings_win`.
+pub fn apply_settings_window_theme(
+    handle: PlatformWindowHandle,
+    is_dark: bool,
+) -> Result<(), WinPlatformError> {
     #[cfg(target_os = "windows")]
     {
         let hwnd = to_hwnd(handle)?;
         unsafe {
-            let use_dark: i32 = 0;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const use_dark).cast(),
-                size_of_val(&use_dark) as u32,
-            );
+            apply_dwm_dark_mode_hwnd(hwnd, is_dark);
             let corner = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -101,7 +129,11 @@ pub fn configure_settings_window(handle: PlatformWindowHandle) -> Result<(), Win
                 (&raw const corner).cast(),
                 size_of_val(&corner) as u32,
             );
-            let border_color = SETTINGS_BORDER_COLORREF;
+            let border_color = if is_dark {
+                SETTINGS_DARK_BORDER_COLORREF
+            } else {
+                SETTINGS_BORDER_COLORREF
+            };
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
@@ -123,23 +155,40 @@ pub fn configure_settings_window(handle: PlatformWindowHandle) -> Result<(), Win
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = handle;
+        let _ = (handle, is_dark);
         Err(WinPlatformError::UnsupportedPlatform)
     }
 }
 
-fn configure_floating_acrylic_window(handle: PlatformWindowHandle) -> Result<(), WinPlatformError> {
+#[cfg(target_os = "windows")]
+fn apply_dwm_dark_mode_hwnd(hwnd: HWND, is_dark: bool) {
+    unsafe {
+        let use_dark: i32 = i32::from(is_dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const use_dark).cast(),
+            size_of_val(&use_dark) as u32,
+        );
+    }
+}
+
+fn configure_floating_acrylic_window(
+    handle: PlatformWindowHandle,
+    is_dark: bool,
+) -> Result<(), WinPlatformError> {
     #[cfg(target_os = "windows")]
     {
         let hwnd = to_hwnd(handle)?;
         apply_floating_ex_style(hwnd, false);
         strip_native_chrome(hwnd);
+        apply_dwm_dark_mode_hwnd(hwnd, is_dark);
         apply_sidebar_backdrop_hwnd(hwnd, SidebarBackdrop::Acrylic);
         apply_topmost_frame(hwnd)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = handle;
+        let _ = (handle, is_dark);
         Err(WinPlatformError::UnsupportedPlatform)
     }
 }
@@ -341,6 +390,7 @@ unsafe fn attach_and_focus_hwnd(hwnd: HWND) {
     let attached = fg_tid != 0
         && fg_tid != current_tid
         && unsafe { AttachThreadInput(fg_tid, current_tid, true) }.as_bool();
+    let _ = unsafe { BringWindowToTop(hwnd) };
     let _ = unsafe { SetForegroundWindow(hwnd) };
     let _ = unsafe { SetFocus(Some(hwnd)) };
     if attached {

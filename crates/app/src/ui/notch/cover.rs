@@ -68,7 +68,11 @@ impl CoverImageCache {
     }
 
     /// Decodes and downsamples SMTC cover artwork on a background executor to avoid UI thread stalls.
-    pub(super) fn sync_async(&mut self, session: &MediaSessionState, cx: &mut Context<NotchView>) {
+    pub(super) fn sync_async(
+        &mut self,
+        session: &MediaSessionState,
+        cx: &mut Context<NotchView>,
+    ) {
         let bytes = match session {
             MediaSessionState::Active(snapshot) => snapshot.thumbnail_bytes(),
             MediaSessionState::NoSession => None,

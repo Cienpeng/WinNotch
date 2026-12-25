@@ -1,10 +1,11 @@
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{Icon, IconName, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    BoxShadow, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, SharedString, Styled as _, Window, div, point, px, rgba, transparent_black,
+    App, BoxShadow, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, Styled as _, Window, div, point, px, rgba,
+    transparent_black,
 };
 use launcher::CalcResult;
 
@@ -86,7 +87,8 @@ impl GhostWidthCache {
     }
 }
 
-/// Renders the standalone light-theme full-pill capsule search bar with inline math Ghost Text.
+/// Renders the standalone full-pill capsule search bar with inline math Ghost Text.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_input_bar(
     query_input: &Entity<InputState>,
     query_text: &str,
@@ -95,7 +97,45 @@ pub(super) fn render_input_bar(
     ghost_cache: &mut GhostWidthCache,
     ui_scale: f32,
     window: &Window,
+    cx: &App,
 ) -> impl IntoElement + use<> {
+    let is_dark = cx.theme().is_dark();
+    let card_bg: Hsla = if is_dark {
+        cx.theme().popover.opacity(0.96)
+    } else {
+        rgba(0xFFFF_FFF2).into()
+    };
+    let card_border: Hsla = if is_dark {
+        cx.theme().border
+    } else {
+        rgba(0x0F17_2A1A).into()
+    };
+    let text_primary: Hsla = if is_dark {
+        cx.theme().foreground
+    } else {
+        rgba(TEXT_PRIMARY).into()
+    };
+    let text_muted: Hsla = if is_dark {
+        cx.theme().muted_foreground
+    } else {
+        rgba(TEXT_MUTED).into()
+    };
+    let text_hint: Hsla = if is_dark {
+        cx.theme().muted_foreground
+    } else {
+        rgba(TEXT_HINT).into()
+    };
+    let hint_bg: Hsla = if is_dark {
+        cx.theme().secondary
+    } else {
+        rgba(0x0F17_2A0D).into()
+    };
+    let hint_border: Hsla = if is_dark {
+        cx.theme().border
+    } else {
+        rgba(0x0F17_2A14).into()
+    };
+
     let font_size_f32 = INPUT_FONT_SIZE * ui_scale;
     let font_size = px(font_size_f32);
     let line_height = px(input_line_height(font_size_f32));
@@ -113,7 +153,7 @@ pub(super) fn render_input_bar(
             .bg(transparent_black())
             .text_size(font_size)
             .line_height(line_height)
-            .text_color(rgba(TEXT_MUTED))
+            .text_color(text_muted)
             .whitespace_nowrap()
             .child(format!(" = {}", calc.formatted()))
     });
@@ -126,12 +166,12 @@ pub(super) fn render_input_bar(
             .px(px(HINT_PAD_X * ui_scale))
             .py(px(HINT_PAD_Y * ui_scale))
             .rounded_full()
-            .bg(rgba(0x0F17_2A0D))
+            .bg(hint_bg)
             .border_1()
-            .border_color(rgba(0x0F17_2A14))
+            .border_color(hint_border)
             .text_size(px(HINT_FONT_SIZE * ui_scale))
             .line_height(px(HINT_LINE_HEIGHT * ui_scale))
-            .text_color(rgba(TEXT_HINT))
+            .text_color(text_hint)
             .child(Kbd::label("Enter").text_size(px(HINT_KBD_FONT_SIZE * ui_scale)))
             .child("复制结果")
     });
@@ -145,17 +185,17 @@ pub(super) fn render_input_bar(
         .px(px(CAPSULE_PAD_X * ui_scale))
         .rounded_full()
         .overflow_hidden()
-        .bg(rgba(0xFFFF_FFF2))
-        .text_color(rgba(TEXT_PRIMARY))
+        .bg(card_bg)
+        .text_color(text_primary)
         .border_1()
-        .border_color(rgba(0x0F17_2A1A))
+        .border_color(card_border)
         .shadow(launcher_card_shadow(ui_scale))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             Icon::new(IconName::Search)
                 .size(px(SEARCH_ICON_SIZE * ui_scale))
                 .flex_shrink_0()
-                .text_color(rgba(TEXT_MUTED)),
+                .text_color(text_muted),
         )
         .child(
             div()
@@ -184,7 +224,7 @@ pub(super) fn render_input_bar(
                         .h_auto()
                         .line_height(line_height)
                         .text_size(font_size)
-                        .text_color(rgba(TEXT_PRIMARY)),
+                        .text_color(text_primary),
                 )
                 .when_some(ghost_overlay, |el, ghost| el.child(ghost)),
         )

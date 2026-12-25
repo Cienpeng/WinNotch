@@ -164,6 +164,27 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
         }
     }
 
+    if let Some(dark_mode) = effects.sync_dark_mode {
+        let (settings_hwnd, sidebar_hwnd) = cx.update(|app_cx| {
+            crate::windows::apply_app_theme(dark_mode, app_cx);
+            let runtime = app_cx.global::<AppRuntime>();
+            (
+                runtime.settings_platform_handle(),
+                runtime.sidebar_platform_handle(),
+            )
+        });
+        if let Some(hwnd) = settings_hwnd
+            && let Err(err) = win_platform::apply_settings_window_theme(hwnd, dark_mode)
+        {
+            tracing::warn!(?err, "failed to update settings_win DWM dark mode");
+        }
+        if let Some(hwnd) = sidebar_hwnd
+            && let Err(err) = win_platform::apply_sidebar_window_theme(hwnd, dark_mode)
+        {
+            tracing::warn!(?err, "failed to update sidebar_win DWM dark mode");
+        }
+    }
+
     if let Some(enabled) = effects.set_autostart {
         let bus = cx.update(|app_cx| app_cx.global::<AppRuntime>().event_bus());
         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -340,16 +361,16 @@ pub(crate) fn spawn_clear_blackhole_history(cx: &mut AsyncApp) {
         (runtime.blackhole_service(), runtime.event_bus())
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let result =
-            cx.background_executor()
-                .spawn(async move {
-                    match service {
-                        Some(svc) => svc.clear_all(),
-                        None => blackhole::BlackholeService::open_default()
-                            .and_then(|svc| svc.clear_all()),
-                    }
-                })
-                .await;
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                match service {
+                    Some(svc) => svc.clear_all(),
+                    None => blackhole::BlackholeService::open_default()
+                        .and_then(|svc| svc.clear_all()),
+                }
+            })
+            .await;
         match result {
             Ok(removed) => {
                 let _ = bus.send_command(AppCommand::SyncBlackholeCount(0));

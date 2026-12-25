@@ -17,12 +17,14 @@ const FALLBACK_DISPLAY_HEIGHT: f32 = 800.0;
 
 /// Opens the single-instance centered `settings_win` on demand, or focuses it if already open.
 pub(crate) async fn open_or_focus_settings(cx: &mut AsyncApp) {
-    let (existing, platform_handle, ui_scale) = cx.update(|app_cx| {
+    let (existing, platform_handle, ui_scale, dark_mode) = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
+        let cfg = runtime.state().config();
         (
             runtime.settings_window(),
             runtime.settings_platform_handle(),
-            runtime.state().config().ui_scale_factor(),
+            cfg.ui_scale_factor(),
+            cfg.dark_mode(),
         )
     });
 
@@ -60,7 +62,7 @@ pub(crate) async fn open_or_focus_settings(cx: &mut AsyncApp) {
                 })
             });
             if let Some(hwnd) = hwnd {
-                if let Err(err) = win_platform::configure_settings_window(hwnd) {
+                if let Err(err) = win_platform::configure_settings_window(hwnd, dark_mode) {
                     tracing::warn!(?err, "failed to configure settings_win DWM styling");
                 }
                 let w = SETTINGS_WIDTH * ui_scale;

@@ -207,7 +207,11 @@ pub(super) fn render_card_icon_button(
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(color))
+        .hover(move |s| {
+            s.bg(hover_bg)
+                .border_color(hover_border)
+                .text_color(color)
+        })
         .active(move |s| {
             s.bg(active_bg)
                 .border_color(active_border)

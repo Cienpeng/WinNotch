@@ -10,15 +10,27 @@ mod pin_actions;
 mod settings_window;
 mod sidebar_window;
 mod sticker_window;
+mod tray_menu_window;
 
 use anyhow::Result;
 use core_state::{AppCommand, AppConfig, AppState, CommandReceiver, EventBus};
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, AsyncApp, BorrowAppContext as _};
 use media_smtc::{MediaController as _, SessionFilterConfig, SmtcController};
 use win_platform::{HotkeyEvent, HotkeyReceiver};
 
 use crate::state::{AgentRuntime, AppRuntime, CommandOutcome, hotkey_bindings_for};
 use crate::tray::TrayController;
+
+/// Applies light or dark GPUI Component theme globally across all windows.
+pub(crate) fn apply_app_theme(dark_mode: bool, cx: &mut App) {
+    let mode = if dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, None, cx);
+}
 
 /// Initializes `AppRuntime`, system tray, SMTC monitor, dual windows (`notch_win` + hidden `sidebar_win`),
 /// the foreground command loop, and the conflict-avoidance loop.
@@ -27,6 +39,7 @@ pub(crate) fn bootstrap(cx: &mut App) -> Result<()> {
     crate::ui::launcher::init_keybindings(cx);
     crate::ui::settings::init_keybindings(cx);
     crate::ui::sticker_window::init_keybindings(cx);
+    crate::ui::tray_menu::init_keybindings(cx);
 
     let (event_bus, cmd_rx) = EventBus::new();
     let mut initial_config = match AppConfig::load_default() {
@@ -36,6 +49,7 @@ pub(crate) fn bootstrap(cx: &mut App) -> Result<()> {
             AppConfig::default()
         }
     };
+    apply_app_theme(initial_config.dark_mode(), cx);
     if let Ok(enabled) = win_platform::is_autostart_enabled() {
         initial_config.set_auto_start(enabled);
     }
@@ -207,12 +221,7 @@ pub(crate) fn bootstrap(cx: &mut App) -> Result<()> {
             (None, None)
         }
     };
-    let tray = TrayController::new(
-        event_bus.clone(),
-        initial_state.config(),
-        #[cfg(debug_assertions)]
-        initial_state.debug_notch_override(),
-    )?;
+    let tray = TrayController::new(event_bus.clone())?;
 
     cx.set_global(AppRuntime::new(
         initial_state,
@@ -450,6 +459,16 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                 CommandOutcome::OpenSettings => {
                     settings_window::open_or_focus_settings(cx).await;
                 }
+                CommandOutcome::ShowTrayMenu {
+                    x,
+                    y,
+                    from_left_click,
+                } => {
+                    tray_menu_window::show_tray_menu(x, y, from_left_click, cx).await;
+                }
+                CommandOutcome::HideTrayMenu => {
+                    tray_menu_window::hide_tray_menu(cx);
+                }
                 CommandOutcome::DismissActiveAgent => {
                     let next_expiry = cx.update(|app_cx| {
                         app_cx.update_global::<AppRuntime, _>(|runtime, _| {
@@ -493,6 +512,7 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                     sticker_window::close_all_sticker_windows(cx);
                 }
                 CommandOutcome::Quit => {
+                    tray_menu_window::hide_tray_menu(cx);
                     sticker_window::close_all_sticker_windows(cx);
                     cx.update(|app_cx| app_cx.quit());
                     break;

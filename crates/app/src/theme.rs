@@ -1,10 +1,10 @@
 use gpui_kit::{FontWeight, Hsla, Pixels, black, px, rgba, white};
 
-/// Fixed maximum logical width of `notch_win` sized to fit `MediaExpanded` S-shoulders at `1.3x`.
-pub(crate) const NOTCH_CANVAS_WIDTH: f32 = 980.0;
+/// Fixed maximum logical width of `notch_win` sized to fit `MediaExpanded` S-shoulders at `1.5x`.
+pub(crate) const NOTCH_CANVAS_WIDTH: f32 = 1120.0;
 
-/// Fixed maximum logical height of `notch_win` sized to fit `MediaExpanded` and spring overshoot at `1.3x`.
-pub(crate) const NOTCH_CANVAS_HEIGHT: f32 = 210.0;
+/// Fixed maximum logical height of `notch_win` sized to fit `MediaExpanded` and spring overshoot at `1.5x`.
+pub(crate) const NOTCH_CANVAS_HEIGHT: f32 = 252.0;
 
 /// Fixed logical width of `sidebar_win` (AGENT.md 4.1).
 pub(crate) const SIDEBAR_WIDTH: f32 = 360.0;

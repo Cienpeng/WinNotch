@@ -1,14 +1,20 @@
 use std::path::Path;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::base::{NumberInput as BaseNumberInput, StepAction};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WindowControlArea, div, px,
+    AnyElement, App, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TextAlign,
+    Window, WindowControlArea, div, px,
 };
+
+use super::ModeSelectState;
 
 /// Shared height of the borderless draggable top bar across both panes of `settings_win`.
 pub(super) const SETTINGS_HEADER_HEIGHT: f32 = 44.0;
@@ -76,18 +82,22 @@ pub(super) fn window_header_bar(on_close: impl Fn() + 'static, cx: &App) -> impl
         )
 }
 
-/// Elevated light card container used across Settings Center sections (no internal dividers).
+/// Elevated card container used across Settings Center sections (no internal dividers).
 pub(super) fn section_card(cx: &App) -> gpui_kit::Div {
+    let card_bg = if cx.theme().is_dark() {
+        cx.theme().group_box
+    } else {
+        cx.theme().background
+    };
     v_flex()
         .w_full()
         .rounded(cx.theme().radius_lg)
-        .bg(cx.theme().background)
+        .bg(card_bg)
         .border_1()
         .border_color(cx.theme().border)
         .px_4()
         .py_3()
         .gap_3()
-        .overflow_hidden()
 }
 
 /// Standard two-column settings row (minimal `title` on the left, `control` on the right).
@@ -191,33 +201,97 @@ pub(super) fn toggle_switch(
         .on_change(move |next, _, _| on_toggle(*next))
 }
 
-/// Inline segmented selector built with `Button` (`primary` for active, `ghost` for inactive).
-pub(super) fn segmented_options<T: Copy + PartialEq + 'static>(
-    prefix: &'static str,
-    items: &[T],
-    active: T,
-    label_of: impl Fn(T) -> &'static str,
-    on_select: impl Fn(T) + Clone + 'static,
+/// Numeric spinbox with keyboard editing and right-aligned stacked Up/Down arrows.
+pub(super) fn scale_spinbox(
+    state: &Entity<InputState>,
+    on_step: impl Fn(StepAction, &mut Window, &mut App) + 'static,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    h_flex()
-        .p(px(3.0))
-        .gap(px(2.0))
-        .rounded(cx.theme().radius + px(2.0))
-        .bg(cx.theme().secondary)
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let bg = cx.theme().input_background();
+    let border_color = if focused {
+        cx.theme().ring
+    } else {
+        cx.theme().input
+    };
+    let divider_color = cx.theme().border;
+    let btn_fg = cx.theme().secondary_foreground;
+    let btn_hover = cx.theme().input.opacity(0.45);
+    let btn_active = cx.theme().input.opacity(0.65);
+    let btn_disabled_fg = cx.theme().muted_foreground.opacity(0.45);
+    let inner_radius = (cx.theme().radius - px(1.0)).max(px(0.0));
+
+    let content = BaseNumberInput::new(state)
+        .controls_right()
+        .accessibility_label("界面缩放")
+        .on_step(on_step)
+        .size_full()
+        .input(
+            Input::new(state)
+                .appearance(false)
+                .xsmall()
+                .h_full()
+                .gap_0()
+                .rounded_none()
+                .text_align(TextAlign::Center),
+        )
+        .increment_button(move |btn| {
+            btn.accessibility_label("放大")
+                .w(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_b_1()
+                .border_color(divider_color)
+                .rounded_tr(inner_radius)
+                .text_color(btn_fg)
+                .hover(move |s| s.bg(btn_hover))
+                .active(move |s| s.bg(btn_active))
+                .styles(|styles| styles.disabled(|s| s.text_color(btn_disabled_fg)))
+                .child(Icon::new(IconName::ChevronUp).size(px(11.0)))
+        })
+        .decrement_button(move |btn| {
+            btn.accessibility_label("缩小")
+                .w(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_color(divider_color)
+                .rounded_br(inner_radius)
+                .text_color(btn_fg)
+                .hover(move |s| s.bg(btn_hover))
+                .active(move |s| s.bg(btn_active))
+                .styles(|styles| styles.disabled(|s| s.text_color(btn_disabled_fg)))
+                .child(Icon::new(IconName::ChevronDown).size(px(11.0)))
+        });
+
+    div()
+        .w(px(96.0))
+        .h(px(28.0))
+        .flex_shrink_0()
+        .rounded(cx.theme().radius)
+        .bg(bg)
         .border_1()
-        .border_color(cx.theme().border)
-        .children(items.iter().copied().enumerate().map(|(idx, item)| {
-            let is_active = item == active;
-            let cb = on_select.clone();
-            let mut btn = Button::new((prefix, idx)).xsmall().label(label_of(item));
-            btn = if is_active {
-                btn.primary()
-            } else {
-                btn.ghost()
-            };
-            btn.on_click(move |_, _, _| cb(item))
-        }))
+        .border_color(border_color)
+        .when(focused, |el| el.border_color(cx.theme().ring))
+        .child(content)
+}
+
+/// Compact click-to-select dropdown built on `gpui_kit::component::select::Select`.
+pub(super) fn mode_select<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    accessibility_label: &'static str,
+    state: &Entity<ModeSelectState<T>>,
+) -> impl IntoElement {
+    Select::new(state)
+        .id(id)
+        .small()
+        .accessibility_label(accessibility_label)
+        .w(px(136.0))
+        .h(px(28.0))
 }
 
 /// Compact status pill badge styled with semantic theme roles.

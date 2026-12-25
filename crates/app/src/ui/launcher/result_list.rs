@@ -118,7 +118,11 @@ pub(super) fn render_result_list(
         let row_id = SharedString::from(format!("launcher-row:{}", item.id));
         let leading = render_leading_badge(item, icon_cache, cx);
         let bg: Hsla = if is_selected {
-            rgba(0xDBEAFEFF).into() // 浅蓝底
+            if cx.theme().is_dark() {
+                cx.theme().primary.opacity(0.24)
+            } else {
+                rgba(0xDBEAFEFF).into()
+            }
         } else {
             rgba(0x0000_0000).into()
         };

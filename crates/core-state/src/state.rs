@@ -141,12 +141,21 @@ impl AppState {
         true
     }
 
-    /// Updates the UI scale preset, returning `true` if it changed.
+    /// Updates the UI scale, returning `true` if it changed.
     pub fn set_ui_scale(&mut self, scale: UiScale) -> bool {
         if self.config.ui_scale() == scale {
             return false;
         }
         self.config.set_ui_scale(scale);
+        true
+    }
+
+    /// Updates whether dark mode is enabled, returning `true` if it changed.
+    pub fn set_dark_mode(&mut self, enabled: bool) -> bool {
+        if self.config.dark_mode() == enabled {
+            return false;
+        }
+        self.config.set_dark_mode(enabled);
         true
     }
 

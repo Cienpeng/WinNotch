@@ -6,12 +6,15 @@ use crate::hwnd::to_hwnd;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, LWA_ALPHA, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, LWA_ALPHA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT,
 };
 
 const EX_STYLE_TRANSPARENT: u32 = 0x0000_0020;
@@ -176,6 +179,131 @@ pub fn query_pointer_snapshot() -> Result<PointerSnapshot, WinPlatformError> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        Err(WinPlatformError::UnsupportedPlatform)
+    }
+}
+
+/// Lightweight snapshot used to detect outside clicks or foreground loss on floating popups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupDismissSnapshot {
+    is_foreground: bool,
+    any_mouse_button_down: bool,
+    cursor_inside_window: bool,
+}
+
+impl PopupDismissSnapshot {
+    /// Creates a popup-dismiss snapshot from foreground, button, and hit-test flags.
+    pub const fn new(
+        is_foreground: bool,
+        any_mouse_button_down: bool,
+        cursor_inside_window: bool,
+    ) -> Self {
+        Self {
+            is_foreground,
+            any_mouse_button_down,
+            cursor_inside_window,
+        }
+    }
+
+    /// Returns `true` when the popup HWND is currently the Win32 foreground window.
+    pub const fn is_foreground(self) -> bool {
+        self.is_foreground
+    }
+
+    /// Returns `true` when left, right, or middle mouse button is currently pressed.
+    pub const fn any_mouse_button_down(self) -> bool {
+        self.any_mouse_button_down
+    }
+
+    /// Returns `true` when the global cursor lies inside the popup's physical bounds.
+    pub const fn cursor_inside_window(self) -> bool {
+        self.cursor_inside_window
+    }
+}
+
+/// Stateful edge detector for dismissing a floating popup on outside clicks or focus loss.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PopupDismissTracker {
+    initialized: bool,
+    was_foreground: bool,
+    prev_mouse_down: bool,
+}
+
+impl PopupDismissTracker {
+    /// Creates a fresh tracker for a newly shown popup window.
+    pub const fn new() -> Self {
+        Self {
+            initialized: false,
+            was_foreground: false,
+            prev_mouse_down: false,
+        }
+    }
+
+    /// Advances the tracker with the latest snapshot and returns `true` when the popup should hide.
+    pub fn should_dismiss(
+        &mut self,
+        snapshot: PopupDismissSnapshot,
+        allow_foreground_loss: bool,
+    ) -> bool {
+        if !self.initialized {
+            self.initialized = true;
+            self.prev_mouse_down = snapshot.any_mouse_button_down;
+            if allow_foreground_loss && snapshot.is_foreground {
+                self.was_foreground = true;
+            }
+            return false;
+        }
+
+        let outside_click_edge = snapshot.any_mouse_button_down
+            && !self.prev_mouse_down
+            && !snapshot.cursor_inside_window;
+        self.prev_mouse_down = snapshot.any_mouse_button_down;
+
+        if outside_click_edge {
+            return true;
+        }
+
+        if allow_foreground_loss {
+            if snapshot.is_foreground {
+                self.was_foreground = true;
+            } else if self.was_foreground {
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
+/// Samples foreground ownership, mouse button state, and whether the cursor lies inside `handle`.
+pub fn query_popup_dismiss_snapshot(
+    handle: PlatformWindowHandle,
+) -> Result<PopupDismissSnapshot, WinPlatformError> {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = to_hwnd(handle)?;
+        let is_foreground = unsafe { GetForegroundWindow() } == hwnd;
+        let any_mouse_button_down = unsafe {
+            GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
+                || GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0
+                || GetAsyncKeyState(i32::from(VK_MBUTTON.0)) < 0
+        };
+        let rect = window_physical_rect(handle)?;
+        let mut pt = POINT::default();
+        unsafe {
+            GetCursorPos(&mut pt)
+                .map_err(|err| WinPlatformError::PlatformCallFailed(err.to_string()))?;
+        }
+        let cursor_inside_window = rect.contains(pt.x, pt.y);
+        Ok(PopupDismissSnapshot::new(
+            is_foreground,
+            any_mouse_button_down,
+            cursor_inside_window,
+        ))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
         Err(WinPlatformError::UnsupportedPlatform)
     }
 }

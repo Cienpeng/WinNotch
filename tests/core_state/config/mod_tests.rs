@@ -15,7 +15,8 @@ ignore_browser_sessions = false
     let parsed: AppConfig = toml::from_str(legacy).expect("legacy TOML parses");
     assert_eq!(parsed.avoid_mode(), AvoidMode::GhostAvoid);
     assert_eq!(parsed.idle_mode(), IdleMode::SystemBar);
-    assert_eq!(parsed.ui_scale(), UiScale::X115);
+    assert_eq!(parsed.ui_scale(), UiScale::from_tenths(12));
+    assert!(!parsed.dark_mode());
     assert!(!parsed.ignore_browser_sessions());
     assert!(!parsed.auto_start());
     assert!(parsed.features().media_lyrics());
@@ -177,7 +178,8 @@ fn atomic_save_and_load_round_trip_and_reset_defaults() {
     let mut cfg = AppConfig::new()
         .with_avoid_mode(AvoidMode::AlwaysVisible)
         .with_idle_mode(IdleMode::AutoHide)
-        .with_ui_scale(UiScale::X130)
+        .with_ui_scale(UiScale::from_tenths(14))
+        .with_dark_mode(true)
         .with_auto_start(true)
         .with_ignore_browser_sessions(false);
     cfg.features_mut().set_enabled(FeatureId::PinWindow, false);
@@ -223,4 +225,29 @@ fn partial_agent_config_defaults_and_sanitizes_zero_values() {
     assert_eq!(sanitized.agent().port(), DEFAULT_AGENT_PORT);
     assert_eq!(sanitized.agent().done_display_secs(), 1);
     assert_eq!(sanitized.agent().stale_working_secs(), 1);
+}
+
+#[test]
+fn ui_scale_clamps_steps_and_deserializes_numeric_or_legacy() {
+    assert_eq!(UiScale::from_factor(0.1), UiScale::MIN);
+    assert_eq!(UiScale::from_factor(0.8), UiScale::from_tenths(8));
+    assert_eq!(UiScale::from_factor(1.24), UiScale::from_tenths(12));
+    assert_eq!(UiScale::from_factor(1.26), UiScale::from_tenths(13));
+    assert_eq!(UiScale::from_factor(2.5), UiScale::MAX);
+    assert_eq!(UiScale::from_factor(f32::NAN), UiScale::default());
+
+    assert_eq!(UiScale::MIN.decrement(), UiScale::MIN);
+    assert_eq!(UiScale::MIN.increment(), UiScale::from_tenths(9));
+    assert_eq!(UiScale::MAX.increment(), UiScale::MAX);
+    assert_eq!(UiScale::MAX.decrement(), UiScale::from_tenths(14));
+    assert_eq!(UiScale::from_tenths(10).format_value(), "1.0");
+    assert_eq!(UiScale::from_tenths(15).label(), "1.5x");
+
+    let numeric: AppConfig = toml::from_str("ui_scale = 1.4\ndark_mode = true\n")
+        .expect("numeric ui_scale parses");
+    assert_eq!(numeric.ui_scale(), UiScale::from_tenths(14));
+    assert!(numeric.dark_mode());
+
+    let clamped: AppConfig = toml::from_str("ui_scale = 3.0\n").expect("clamped ui_scale parses");
+    assert_eq!(clamped.ui_scale(), UiScale::MAX);
 }

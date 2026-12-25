@@ -5,7 +5,8 @@ fn defaults_match_spec() {
     let state = AppState::new();
     assert_eq!(state.config().avoid_mode(), AvoidMode::Smart);
     assert_eq!(state.config().idle_mode(), IdleMode::MinimalNotch);
-    assert_eq!(state.config().ui_scale(), UiScale::X100);
+    assert_eq!(state.config().ui_scale(), UiScale::default());
+    assert!(!state.config().dark_mode());
     assert!(state.config().ignore_browser_sessions());
     assert!((state.config().ui_scale_factor() - 1.0).abs() < f32::EPSILON);
     assert_eq!(state.notch_state(), NotchState::Idle);
@@ -51,9 +52,14 @@ fn mutations_report_changes_accurately() {
     assert!(state.set_idle_mode(IdleMode::SystemBar));
     assert_eq!(state.config().idle_mode(), IdleMode::SystemBar);
 
-    assert!(!state.set_ui_scale(UiScale::X100));
-    assert!(state.set_ui_scale(UiScale::X115));
-    assert_eq!(state.config().ui_scale(), UiScale::X115);
+    assert!(!state.set_ui_scale(UiScale::default()));
+    assert!(state.set_ui_scale(UiScale::from_tenths(12)));
+    assert_eq!(state.config().ui_scale(), UiScale::from_tenths(12));
+    assert!((state.config().ui_scale_factor() - 1.2).abs() < 1e-6);
+
+    assert!(!state.set_dark_mode(false));
+    assert!(state.set_dark_mode(true));
+    assert!(state.config().dark_mode());
 
     assert!(!state.set_ignore_browser_sessions(true));
     assert!(state.set_ignore_browser_sessions(false));

@@ -12,7 +12,7 @@ use blackhole::BlackholeService;
 use clipboard::ClipboardService;
 use core_state::{AppCommand, EventBus, EventRecvError, FeatureToggles, StateEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, ScrollHandle, Styled as _,
@@ -325,6 +325,7 @@ impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.ui_scale;
         let expanded = self.is_expanded;
+        let is_dark = cx.theme().is_dark();
         let input_bar = render_input_bar(
             &self.query_input,
             &self.query,
@@ -333,6 +334,7 @@ impl Render for LauncherView {
             &mut self.ghost_cache,
             s,
             window,
+            cx,
         );
 
         let mut root = v_flex()
@@ -360,7 +362,11 @@ impl Render for LauncherView {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 this.select_tab(this.active_tab.next(), cx);
             }))
-            .text_color(rgba(0x0F17_2AFF))
+            .text_color(if is_dark {
+                cx.theme().foreground
+            } else {
+                rgba(0x0F17_2AFF).into()
+            })
             .child(input_bar);
 
         if expanded {
@@ -401,9 +407,17 @@ impl Render for LauncherView {
                 .min_h_0()
                 .overflow_hidden()
                 .rounded(px(20.0 * s))
-                .bg(rgba(0xFFFF_FFF5))
+                .bg(if is_dark {
+                    cx.theme().popover.opacity(0.96)
+                } else {
+                    rgba(0xFFFF_FFF5).into()
+                })
                 .border_1()
-                .border_color(rgba(0x0F17_2A1A))
+                .border_color(if is_dark {
+                    cx.theme().border
+                } else {
+                    rgba(0x0F17_2A1A).into()
+                })
                 .shadow(launcher_card_shadow(s))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(tab_bar)

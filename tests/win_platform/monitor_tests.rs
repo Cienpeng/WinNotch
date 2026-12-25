@@ -35,3 +35,28 @@ fn hidpi_top_center_and_hotzone_scale_correctly() {
     let launcher_dock = m_150.launcher_center_rect(680.0, 460.0, 0.20);
     assert_eq!(launcher_dock, PhysicalRect::new(1410, 418, 1020, 690));
 }
+
+#[test]
+fn tray_menu_popup_positions_above_taskbar_and_flips_submenu_near_left_edge() {
+    let monitor = MonitorInfo::new(
+        PhysicalRect::new(0, 0, 1920, 1080),
+        PhysicalRect::new(0, 0, 1920, 1040),
+        1.0,
+        true,
+    );
+    let layout = TrayMenuLayout::new(228.0, 300.0, 180.0, 6.0, 20.0, 18.0, 24.0);
+
+    // Bottom-right taskbar click: submenu opens to the left, main card stays inside work area.
+    let (rect_br, placement_br) = monitor.tray_menu_popup_rect(1850, 1060, layout);
+    assert!(!placement_br.submenu_on_right());
+    let main_card_x = rect_br.x + 20 + 186;
+    let main_card_y = rect_br.y + 18;
+    assert_eq!(main_card_x + 228, 1920 - 8);
+    assert_eq!(main_card_y + 300, 1040 - 8);
+
+    // Bottom-left click: not enough room on left for submenu, so submenu flips right.
+    let (rect_bl, placement_bl) = monitor.tray_menu_popup_rect(40, 1060, layout);
+    assert!(placement_bl.submenu_on_right());
+    let main_card_x_bl = rect_bl.x + 20;
+    assert_eq!(main_card_x_bl, 8);
+}

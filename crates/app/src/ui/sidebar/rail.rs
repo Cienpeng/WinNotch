@@ -49,7 +49,7 @@ pub(super) fn render_rail(
         .child(Icon::new(IconName::Settings).size(px(18.0)));
 
     v_flex()
-        .w(px(SIDEBAR_RAIL_WIDTH * ui_scale.clamp(0.9, 1.15)))
+        .w(px(SIDEBAR_RAIL_WIDTH * ui_scale.clamp(0.85, 1.2)))
         .h_full()
         .flex_shrink_0()
         .py_3()
