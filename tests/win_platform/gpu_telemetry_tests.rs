@@ -93,3 +93,17 @@ fn clamps_to_100_and_handles_idle_or_no_adapters() {
     ];
     assert_eq!(aggregate_gpu_utilization(&physical, over), Some(100));
 }
+
+#[test]
+fn parses_utf16_pdh_gpu_engine_instance_inline() {
+    let wide: Vec<u16> = "PID_42_LUID_0X00000000_0X0001A2b3_PHYS_0_ENG_0_ENGTYPE_VideoDecode"
+        .encode_utf16()
+        .collect();
+    let (luid, key) = parse_gpu_engine_instance_utf16(&wide).expect("valid utf16 instance");
+    assert_eq!(luid, AdapterLuid::new(0, 0x0001_A2B3));
+    assert!(matches!(key, EngineTypeKey::Inline { .. }));
+    assert_eq!(key.as_str(), "videodecode");
+
+    let empty_eng: Vec<u16> = "pid_1_luid_0x0_0x1_engtype_   ".encode_utf16().collect();
+    assert!(parse_gpu_engine_instance_utf16(&empty_eng).is_none());
+}

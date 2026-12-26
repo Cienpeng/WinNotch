@@ -11,20 +11,14 @@ use std::cell::RefCell;
 #[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
-};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 #[cfg(target_os = "windows")]
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowW, HWND_MESSAGE, IsWindow, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_COPYDATA, WNDCLASSEXW,
+    ChangeWindowMessageFilterEx, DefWindowProcW, DispatchMessageW, FindWindowW, IsWindow, MSG,
+    MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    QS_ALLINPUT, SMTO_ABORTIFHUNG, SendMessageTimeoutW, TranslateMessage, WM_COPYDATA,
 };
 #[cfg(target_os = "windows")]
 use windows::core::{PCWSTR, w};
@@ -33,6 +27,8 @@ use windows::core::{PCWSTR, w};
 use crate::everything_proto::{
     EVERYTHING_IPC_COPYDATA_QUERY2W, EverythingHit, encode_query2w, parse_everything_list2_meta,
 };
+#[cfg(target_os = "windows")]
+use crate::internal::{WindowGuard, create_message_window as create_internal_message_window};
 
 use crate::everything_proto::MAX_IPC_RESULTS;
 
@@ -121,13 +117,14 @@ thread_local! {
 
 #[cfg(target_os = "windows")]
 fn run_ipc_worker(rx: std_mpsc::Receiver<IpcRequest>) {
-    let Some(reply_hwnd) = create_message_window() else {
+    let Some(reply_win) = create_message_window() else {
         tracing::warn!("[everything-ipc] failed to create HWND_MESSAGE reply window");
         while let Ok(req) = rx.recv() {
             let _ = req.reply_tx.send(EverythingStatus::Unavailable);
         }
         return;
     };
+    let reply_hwnd = reply_win.hwnd();
     tracing::debug!(
         reply_hwnd = reply_hwnd.0 as usize,
         "[everything-ipc] worker started with HWND_MESSAGE receiver"
@@ -151,7 +148,6 @@ fn run_ipc_worker(rx: std_mpsc::Receiver<IpcRequest>) {
         );
         let _ = req.reply_tx.send(status);
     }
-    let _ = unsafe { DestroyWindow(reply_hwnd) };
 }
 
 #[cfg(target_os = "windows")]
@@ -236,7 +232,9 @@ fn execute_query(
             break;
         }
         let mut msg = MSG::default();
-        while unsafe { PeekMessageW(&mut msg, Some(reply_hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+        // Drain ALL thread messages (hwnd = None) so non-reply_hwnd messages cannot make
+        // MsgWaitForMultipleObjectsEx(QS_ALLINPUT) return immediately in a 100% CPU spin loop.
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             let _ = unsafe { TranslateMessage(&msg) };
             unsafe { DispatchMessageW(&msg) };
         }
@@ -338,41 +336,19 @@ fn find_everything_window() -> Option<HWND> {
 }
 
 #[cfg(target_os = "windows")]
-fn create_message_window() -> Option<HWND> {
-    let hmodule = unsafe { GetModuleHandleW(None) }.ok()?;
-    let hinstance = HINSTANCE(hmodule.0);
-    let class_name = w!("WinNotchEverythingIpcClass");
-    let wc = WNDCLASSEXW {
-        cbSize: size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(everything_wnd_proc),
-        hInstance: hinstance,
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-    if unsafe { RegisterClassExW(&wc) } == 0 {
-        let last = windows::core::Error::from_thread();
-        if last.code() != ERROR_CLASS_ALREADY_EXISTS.into() {
-            tracing::warn!(?last, "[everything-ipc] RegisterClassExW failed");
+fn create_message_window() -> Option<WindowGuard> {
+    let guard = match create_internal_message_window(
+        w!("WinNotchEverythingIpcClass"),
+        w!("WinNotchEverythingIpc"),
+        Some(everything_wnd_proc),
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            tracing::warn!(?err, "[everything-ipc] failed to create HWND_MESSAGE window");
             return None;
         }
-    }
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class_name,
-            w!("WinNotchEverythingIpc"),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            Some(hinstance),
-            None,
-        )
-    }
-    .ok()?;
+    };
+    let hwnd = guard.hwnd();
 
     // Allow WM_COPYDATA responses across UIPI boundaries if Everything runs elevated.
     match unsafe { ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None) } {
@@ -387,7 +363,7 @@ fn create_message_window() -> Option<HWND> {
         ),
     }
 
-    Some(hwnd)
+    Some(guard)
 }
 
 #[cfg(target_os = "windows")]

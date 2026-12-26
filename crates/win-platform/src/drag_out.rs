@@ -122,10 +122,7 @@ pub fn start_file_drag(paths: &[PathBuf]) -> Result<DragOutOutcome, WinPlatformE
 
 /// Converts a path to a clean null-terminated UTF-16 buffer (stripping Windows verbatim prefixes).
 pub(crate) fn clean_windows_path_wide(path: &Path) -> Vec<u16> {
-    let clean = clean_windows_path_str(path);
-    let mut wide: Vec<u16> = clean.encode_utf16().collect();
-    wide.push(0);
-    wide
+    crate::internal::to_wide_null(&clean_windows_path_str(path))
 }
 
 /// Strips Windows `\\?\` and `\\?\UNC\` prefixes so Shell APIs accept the path reliably.

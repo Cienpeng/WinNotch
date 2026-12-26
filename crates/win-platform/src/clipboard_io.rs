@@ -7,18 +7,17 @@ use tokio::sync::oneshot;
 use crate::WinPlatformError;
 
 #[cfg(target_os = "windows")]
-use std::time::Duration;
+use crate::internal::{
+    GlobalLockGuard, GlobalMemGuard, open_clipboard_with_retry as open_clipboard_internal,
+};
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Foundation::HANDLE;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW, SetClipboardData,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
-};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 #[cfg(target_os = "windows")]
@@ -34,6 +33,22 @@ static LAST_SELF_SEQ_B: AtomicU32 = AtomicU32::new(0);
 static LAST_SELF_WRITE_MS: AtomicU64 = AtomicU64::new(0);
 
 const SELF_WRITE_WINDOW_MS: u64 = 1500;
+
+/// RAII guard ensuring `SELF_WRITE_ACTIVE` is always cleared even if a write closure panics.
+struct SelfWriteActiveGuard;
+
+impl SelfWriteActiveGuard {
+    fn enter() -> Self {
+        SELF_WRITE_ACTIVE.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SelfWriteActiveGuard {
+    fn drop(&mut self) {
+        SELF_WRITE_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Returns `true` if `seq` matches a clipboard write initiated by this process.
 pub(crate) fn is_self_clipboard_write(seq: u32) -> bool {
@@ -126,40 +141,6 @@ pub fn write_image_to_clipboard_async(
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) struct ClipboardLockGuard;
-
-#[cfg(target_os = "windows")]
-impl Drop for ClipboardLockGuard {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseClipboard() };
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn open_clipboard_with_retry(
-    retries: usize,
-    delay_ms: u64,
-) -> Result<ClipboardLockGuard, WinPlatformError> {
-    let attempts = retries.max(1);
-    let mut last_err = None;
-    for attempt in 0..attempts {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => return Ok(ClipboardLockGuard),
-            Err(err) => {
-                last_err = Some(err);
-                if attempt + 1 < attempts {
-                    std::thread::sleep(Duration::from_millis(delay_ms));
-                }
-            }
-        }
-    }
-    Err(WinPlatformError::PlatformCallFailed(format!(
-        "OpenClipboard failed after {attempts} attempts: {:?}",
-        last_err
-    )))
-}
-
-#[cfg(target_os = "windows")]
 fn encode_clipboard_utf16_le(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity((text.len() + 1) * 2);
     let mut prev_cr = false;
@@ -198,51 +179,76 @@ fn encode_clipboard_utf16_le(text: &str) -> Vec<u8> {
 fn write_text_on_bg_thread(text: &str) -> Result<(), WinPlatformError> {
     let utf16_bytes = encode_clipboard_utf16_le(text);
 
-    with_self_write_guard(|| {
-        let _clipboard = open_clipboard_with_retry(3, 20)?;
-        unsafe { EmptyClipboard() }.map_err(|err| {
-            WinPlatformError::PlatformCallFailed(format!("EmptyClipboard: {err}"))
-        })?;
-        set_clipboard_bytes(&utf16_bytes, u32::from(CF_UNICODETEXT.0))?;
-        LAST_SELF_SEQ_A.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
-        Ok(())
-    })
+    with_self_write_guard(
+        || {
+            let _clipboard = open_clipboard_internal(3, 20)?;
+            unsafe { EmptyClipboard() }.map_err(|err| {
+                WinPlatformError::PlatformCallFailed(format!("EmptyClipboard: {err}"))
+            })?;
+            set_clipboard_bytes(&utf16_bytes, u32::from(CF_UNICODETEXT.0))?;
+            LAST_SELF_SEQ_A.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
+            Ok(())
+        },
+        || unsafe { GetClipboardSequenceNumber() },
+    )
 }
 
 #[cfg(target_os = "windows")]
 fn write_image_on_bg_thread(png_bytes: &[u8]) -> Result<(), WinPlatformError> {
-    let dib_bytes = crate::dib_png::png_to_dib(png_bytes)?;
+    let (width, height, rgba) = crate::dib_png::decode_png_rgba_checked(png_bytes)?;
+    let dib_len = crate::dib_png::dib_byte_len(width, height)?;
+
+    // Build CF_DIB directly into the clipboard HGLOBAL so we avoid an intermediate ~33 MiB Vec on 4K images.
+    let dib_hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, dib_len.max(1)) }
+        .map_err(|err| WinPlatformError::PlatformCallFailed(format!("GlobalAlloc: {err}")))?;
+    let mut dib_mem_guard = GlobalMemGuard::new(dib_hglobal);
+    {
+        let mut locked = GlobalLockGuard::lock(dib_hglobal).ok_or_else(|| {
+            WinPlatformError::PlatformCallFailed("GlobalLock returned null".to_owned())
+        })?;
+        let dst = unsafe { core::slice::from_raw_parts_mut(locked.as_mut_ptr(), dib_len) };
+        crate::dib_png::write_rgba_as_dib_into(width, height, &rgba, dst);
+    }
+    drop(rgba);
+
     let png_fmt = unsafe { RegisterClipboardFormatW(w!("PNG")) };
 
-    with_self_write_guard(|| {
-        let _clipboard = open_clipboard_with_retry(3, 20)?;
-        unsafe { EmptyClipboard() }.map_err(|err| {
-            WinPlatformError::PlatformCallFailed(format!("EmptyClipboard: {err}"))
-        })?;
-        if png_fmt != 0 {
-            set_clipboard_bytes(png_bytes, png_fmt)?;
-        }
-        set_clipboard_bytes(&dib_bytes, u32::from(CF_DIB.0))?;
-        drop(dib_bytes);
-        LAST_SELF_SEQ_A.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
-        Ok(())
-    })
+    with_self_write_guard(
+        || {
+            let _clipboard = open_clipboard_internal(3, 20)?;
+            unsafe { EmptyClipboard() }.map_err(|err| {
+                WinPlatformError::PlatformCallFailed(format!("EmptyClipboard: {err}"))
+            })?;
+            if png_fmt != 0 {
+                set_clipboard_bytes(png_bytes, png_fmt)?;
+            }
+            unsafe { SetClipboardData(u32::from(CF_DIB.0), Some(HANDLE(dib_hglobal.0))) }.map_err(
+                |err| WinPlatformError::PlatformCallFailed(format!("SetClipboardData: {err}")),
+            )?;
+            dib_mem_guard.disarm();
+            LAST_SELF_SEQ_A.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
+            Ok(())
+        },
+        || unsafe { GetClipboardSequenceNumber() },
+    )
 }
 
-#[cfg(target_os = "windows")]
-fn with_self_write_guard<F>(f: F) -> Result<(), WinPlatformError>
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn with_self_write_guard<F, S>(f: F, read_seq: S) -> Result<(), WinPlatformError>
 where
     F: FnOnce() -> Result<(), WinPlatformError>,
+    S: FnOnce() -> u32,
 {
     let lock = CLIPBOARD_WRITE_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock().map_err(|_| {
         WinPlatformError::PlatformCallFailed("clipboard write lock poisoned".into())
     })?;
-    SELF_WRITE_ACTIVE.store(true, Ordering::SeqCst);
+    let _active = SelfWriteActiveGuard::enter();
     let result = f();
-    LAST_SELF_SEQ_B.store(unsafe { GetClipboardSequenceNumber() }, Ordering::SeqCst);
-    LAST_SELF_WRITE_MS.store(now_ms(), Ordering::SeqCst);
-    SELF_WRITE_ACTIVE.store(false, Ordering::SeqCst);
+    if result.is_ok() {
+        LAST_SELF_SEQ_B.store(read_seq(), Ordering::SeqCst);
+        LAST_SELF_WRITE_MS.store(now_ms(), Ordering::SeqCst);
+    }
     result
 }
 
@@ -252,15 +258,13 @@ fn set_clipboard_bytes(payload: &[u8], format: u32) -> Result<(), WinPlatformErr
         .map_err(|err| WinPlatformError::PlatformCallFailed(format!("GlobalAlloc: {err}")))?;
     let mut mem_guard = GlobalMemGuard::new(hglobal);
 
-    let locked = unsafe { GlobalLock(hglobal) };
-    if locked.is_null() {
-        return Err(WinPlatformError::PlatformCallFailed(
-            "GlobalLock returned null".to_owned(),
-        ));
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(payload.as_ptr(), locked.cast::<u8>(), payload.len());
-        let _ = GlobalUnlock(hglobal);
+    {
+        let mut locked = GlobalLockGuard::lock(hglobal).ok_or_else(|| {
+            WinPlatformError::PlatformCallFailed("GlobalLock returned null".to_owned())
+        })?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(payload.as_ptr(), locked.as_mut_ptr(), payload.len());
+        }
     }
 
     unsafe { SetClipboardData(format, Some(HANDLE(hglobal.0))) }
@@ -269,37 +273,44 @@ fn set_clipboard_bytes(payload: &[u8], format: u32) -> Result<(), WinPlatformErr
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-struct GlobalMemGuard {
-    handle: HGLOBAL,
-    armed: bool,
-}
-
-#[cfg(target_os = "windows")]
-impl GlobalMemGuard {
-    fn new(handle: HGLOBAL) -> Self {
-        Self {
-            handle,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for GlobalMemGuard {
-    fn drop(&mut self) {
-        if self.armed && !self.handle.is_invalid() {
-            let _ = unsafe { GlobalFree(Some(self.handle)) };
-        }
-    }
-}
-
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_self_write_does_not_record_external_sequence_number() {
+        let external_seq = 98_765_432;
+        LAST_SELF_SEQ_A.store(0, Ordering::SeqCst);
+        LAST_SELF_SEQ_B.store(0, Ordering::SeqCst);
+        LAST_SELF_WRITE_MS.store(0, Ordering::SeqCst);
+
+        let res = with_self_write_guard(
+            || Err(WinPlatformError::PlatformCallFailed("busy".to_owned())),
+            || external_seq,
+        );
+        assert!(res.is_err());
+        assert!(!SELF_WRITE_ACTIVE.load(Ordering::SeqCst));
+        assert!(
+            !is_self_clipboard_write(external_seq),
+            "failed self-write must never suppress an external app's clipboard sequence"
+        );
+    }
+
+    #[test]
+    fn panic_inside_self_write_resets_active_flag() {
+        let panicked = std::panic::catch_unwind(|| {
+            let _ = with_self_write_guard(|| -> Result<(), WinPlatformError> { panic!("boom") }, || 1);
+        });
+        assert!(panicked.is_err());
+        assert!(
+            !SELF_WRITE_ACTIVE.load(Ordering::SeqCst),
+            "RAII guard must reset SELF_WRITE_ACTIVE after panic"
+        );
+    }
 }

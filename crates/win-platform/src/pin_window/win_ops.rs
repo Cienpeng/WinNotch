@@ -1,19 +1,18 @@
 use pin_window::PinError;
 
 use crate::PhysicalRect;
+use crate::internal::is_shell_class_str;
 
+#[cfg(target_os = "windows")]
+use crate::internal::{is_window_cloaked, monitor_dpi_scale_for_hwnd, rect_from_win32};
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, RECT};
 #[cfg(target_os = "windows")]
-use windows::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-#[cfg(target_os = "windows")]
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
@@ -21,9 +20,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetWindowPos, WS_EX_TOPMOST,
 };
-
-#[cfg(target_os = "windows")]
-const STANDARD_DPI: f32 = 96.0;
 
 /// Metadata for a validated top-level window eligible to be pinned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,22 +43,16 @@ pub struct WindowVisualState {
 
 /// Returns `true` for desktop, shell, taskbar, overlay, and core UWP host window classes.
 pub(crate) fn is_forbidden_class_name(name: &str) -> bool {
-    matches!(
-        name,
-        "Progman"
-            | "WorkerW"
-            | "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "Windows.UI.Core.CoreWindow"
-            | "ApplicationFrameInputSinkWindow"
-            | "NotifyIconOverflowWindow"
-            | "TopLevelWindowForOverflowXamlIsland"
-            | "TaskListThumbnailWnd"
-            | "XamlExplorerHostIslandWindow"
-            | "MultitaskingViewFrame"
-            | "ForegroundStaging"
-            | "WinNotchPinBorderOverlay"
-    )
+    is_shell_class_str(name)
+        || matches!(
+            name,
+            "Windows.UI.Core.CoreWindow"
+                | "ApplicationFrameInputSinkWindow"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "TaskListThumbnailWnd"
+                | "WinNotchPinBorderOverlay"
+        )
 }
 
 /// Intersects `rect` with `bounds`, returning an empty rect if they do not overlap.
@@ -195,12 +185,7 @@ pub(crate) fn query_window_visual_state(hwnd_raw: isize) -> Option<WindowVisualS
             rect = clamp_rect_to_bounds(rect, work_area);
         }
 
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let dpi_scale = if dpi == 0 {
-            1.0
-        } else {
-            (dpi as f32 / STANDARD_DPI).clamp(1.0, 4.0)
-        };
+        let dpi_scale = monitor_dpi_scale_for_hwnd(hwnd);
 
         Some(WindowVisualState {
             rect,
@@ -227,20 +212,6 @@ pub(crate) fn raw_to_hwnd(hwnd_raw: isize) -> Option<HWND> {
 }
 
 #[cfg(target_os = "windows")]
-fn is_window_cloaked(hwnd: HWND) -> bool {
-    let mut cloaked = 0_u32;
-    let ok = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        )
-    };
-    ok.is_ok() && cloaked != 0
-}
-
-#[cfg(target_os = "windows")]
 fn query_extended_frame_rect(hwnd: HWND) -> Option<PhysicalRect> {
     let mut rect = RECT::default();
     let ok = unsafe {
@@ -254,12 +225,8 @@ fn query_extended_frame_rect(hwnd: HWND) -> Option<PhysicalRect> {
     if ok.is_err() {
         return None;
     }
-    let width = rect.right.saturating_sub(rect.left);
-    let height = rect.bottom.saturating_sub(rect.top);
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    Some(PhysicalRect::new(rect.left, rect.top, width, height))
+    let phys = rect_from_win32(rect);
+    (phys.width > 0 && phys.height > 0).then_some(phys)
 }
 
 #[cfg(target_os = "windows")]
@@ -268,12 +235,7 @@ fn query_window_rect(hwnd: HWND) -> Option<PhysicalRect> {
     if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
         return None;
     }
-    Some(PhysicalRect::new(
-        rect.left,
-        rect.top,
-        rect.right.saturating_sub(rect.left),
-        rect.bottom.saturating_sub(rect.top),
-    ))
+    Some(rect_from_win32(rect))
 }
 
 #[cfg(target_os = "windows")]
@@ -286,13 +248,7 @@ fn query_monitor_work_area(hwnd: HWND) -> Option<PhysicalRect> {
     if !unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
         return None;
     }
-    let rc = info.rcWork;
-    Some(PhysicalRect::new(
-        rc.left,
-        rc.top,
-        rc.right.saturating_sub(rc.left),
-        rc.bottom.saturating_sub(rc.top),
-    ))
+    Some(rect_from_win32(info.rcWork))
 }
 
 #[cfg(target_os = "windows")]

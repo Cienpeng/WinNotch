@@ -214,9 +214,15 @@ impl TrackerState {
         }
 
         // Apply topmost first; bail immediately on AccessDenied without creating a fake border.
+        // If creating the border overlay fails afterward, roll back HWND_TOPMOST cleanly.
         set_window_topmost(meta.hwnd, true)?;
-        let mut overlay =
-            BorderOverlay::create().map_err(|err| PinError::PlatformFailed(err.to_string()))?;
+        let mut overlay = match BorderOverlay::create() {
+            Ok(overlay) => overlay,
+            Err(err) => {
+                let _ = set_window_topmost(meta.hwnd, false);
+                return Err(PinError::PlatformFailed(err.to_string()));
+            }
+        };
         let hwnd = HWND(meta.hwnd as *mut core::ffi::c_void);
         if let Some(visual) = query_window_visual_state(meta.hwnd) {
             overlay.sync(hwnd, &visual, self.manager.border_style());

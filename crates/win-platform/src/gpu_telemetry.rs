@@ -13,29 +13,209 @@ impl AdapterLuid {
     }
 }
 
-/// Parses `(luid, engtype)` from a Windows PDH GPU Engine instance name such as
-/// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`.
-///
-/// Matching is ASCII case-insensitive for both `luid_` and `engtype_` tokens.
-pub(crate) fn parse_gpu_engine_instance(name: &str) -> Option<(AdapterLuid, String)> {
-    let lower = name.to_ascii_lowercase();
+/// Inline-allocated ASCII-lowercased GPU engine type key (avoids heap allocations in PDH hot loops).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum EngineTypeKey {
+    Inline { buf: [u8; 48], len: u8 },
+    Heap(String),
+}
 
-    let luid_start = lower.find("luid_0x")? + "luid_0x".len();
-    let rest = lower.get(luid_start..)?;
+impl EngineTypeKey {
+    fn from_utf16_trimmed(units: &[u16]) -> Option<Self> {
+        let start = units
+            .iter()
+            .position(|&u| !matches!(u, 0x09..=0x0D | 0x20))?;
+        let end = units
+            .iter()
+            .rposition(|&u| !matches!(u, 0x09..=0x0D | 0x20))
+            .map_or(start, |i| i + 1);
+        let trimmed = &units[start..end];
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.len() <= 48 && trimmed.iter().all(|&u| u <= 0x7F) {
+            let mut buf = [0_u8; 48];
+            for (dst, &u) in buf.iter_mut().zip(trimmed.iter()) {
+                *dst = (u as u8).to_ascii_lowercase();
+            }
+            return Some(Self::Inline {
+                buf,
+                len: trimmed.len() as u8,
+            });
+        }
+        let mut s = String::from_utf16_lossy(trimmed);
+        s.make_ascii_lowercase();
+        Some(Self::Heap(s))
+    }
+
+    fn from_str_trimmed(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.len() <= 48 && trimmed.is_ascii() {
+            let mut buf = [0_u8; 48];
+            for (dst, b) in buf.iter_mut().zip(trimmed.bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            return Some(Self::Inline {
+                buf,
+                len: trimmed.len() as u8,
+            });
+        }
+        Some(Self::Heap(trimmed.to_ascii_lowercase()))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => {
+                // SAFETY: `buf[..len]` is verified ASCII in constructors.
+                unsafe { core::str::from_utf8_unchecked(&buf[..usize::from(*len)]) }
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+/// Reusable scratch maps eliminating per-tick `HashMap` allocations during PDH polling.
+#[derive(Default)]
+pub(crate) struct GpuAggregationScratch {
+    by_engine: HashMap<(AdapterLuid, EngineTypeKey), f64>,
+    by_adapter: HashMap<AdapterLuid, f64>,
+}
+
+impl GpuAggregationScratch {
+    pub(crate) fn reset(&mut self) {
+        self.by_engine.clear();
+        self.by_adapter.clear();
+    }
+
+    pub(crate) fn record(&mut self, luid: AdapterLuid, engtype: EngineTypeKey, value: f64) {
+        *self.by_engine.entry((luid, engtype)).or_insert(0.0) += value;
+    }
+
+    pub(crate) fn finish_peak(&mut self) -> u8 {
+        self.by_adapter.clear();
+        for ((luid, _), &total) in &self.by_engine {
+            let entry = self.by_adapter.entry(*luid).or_insert(0.0);
+            if total > *entry {
+                *entry = total;
+            }
+        }
+        let peak = self.by_adapter.values().copied().fold(0.0_f64, f64::max);
+        peak.round().clamp(0.0, 100.0) as u8
+    }
+}
+
+fn find_ascii_ci_u16(haystack: &[u16], needle_lower_ascii: &[u8]) -> Option<usize> {
+    if needle_lower_ascii.is_empty() || haystack.len() < needle_lower_ascii.len() {
+        return None;
+    }
+    haystack
+        .windows(needle_lower_ascii.len())
+        .position(|window| {
+            window.iter().zip(needle_lower_ascii.iter()).all(|(&u, &b)| {
+                u <= 0x7F && (u as u8).to_ascii_lowercase() == b
+            })
+        })
+}
+
+fn parse_hex_u32_u16(units: &[u16]) -> Option<u32> {
+    if units.is_empty() || units.len() > 8 {
+        return None;
+    }
+    let mut acc: u32 = 0;
+    for &u in units {
+        let digit = match u {
+            0x30..=0x39 => (u - 0x30) as u32,
+            0x41..=0x46 => (u - 0x41 + 10) as u32,
+            0x61..=0x66 => (u - 0x61 + 10) as u32,
+            _ => return None,
+        };
+        acc = (acc << 4) | digit;
+    }
+    Some(acc)
+}
+
+/// Zero-allocation parser for a UTF-16 Windows PDH GPU Engine instance name such as
+/// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn parse_gpu_engine_instance_utf16(units: &[u16]) -> Option<(AdapterLuid, EngineTypeKey)> {
+    const LUID_PREFIX: &[u8] = b"luid_0x";
+    const ENGTYPE_PREFIX: &[u8] = b"engtype_";
+
+    let luid_start = find_ascii_ci_u16(units, LUID_PREFIX)? + LUID_PREFIX.len();
+    let rest = units.get(luid_start..)?;
+    let underscore_pos = rest.iter().position(|&u| u == u16::from(b'_'))?;
+    let high_hex = &rest[..underscore_pos];
+    let after_high = rest.get(underscore_pos + 1..)?;
+    if after_high.len() < 2
+        || after_high[0] != u16::from(b'0')
+        || (after_high[1] != u16::from(b'x') && after_high[1] != u16::from(b'X'))
+    {
+        return None;
+    }
+    let low_rest = &after_high[2..];
+    let low_end = low_rest
+        .iter()
+        .position(|&u| u == u16::from(b'_'))
+        .unwrap_or(low_rest.len());
+    let low_hex = &low_rest[..low_end];
+
+    let high_bits = parse_hex_u32_u16(high_hex)?;
+    let low = parse_hex_u32_u16(low_hex)?;
+
+    let engtype_start = find_ascii_ci_u16(units, ENGTYPE_PREFIX)? + ENGTYPE_PREFIX.len();
+    let engtype = EngineTypeKey::from_utf16_trimmed(units.get(engtype_start..)?)?;
+
+    Some((AdapterLuid::new(high_bits as i32, low), engtype))
+}
+
+fn find_ascii_ci_bytes(haystack: &[u8], needle_lower_ascii: &[u8]) -> Option<usize> {
+    if needle_lower_ascii.is_empty() || haystack.len() < needle_lower_ascii.len() {
+        return None;
+    }
+    haystack
+        .windows(needle_lower_ascii.len())
+        .position(|window| {
+            window
+                .iter()
+                .zip(needle_lower_ascii.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        })
+}
+
+fn parse_gpu_engine_instance_key(name: &str) -> Option<(AdapterLuid, EngineTypeKey)> {
+    const LUID_PREFIX: &[u8] = b"luid_0x";
+    const ENGTYPE_PREFIX: &[u8] = b"engtype_";
+    let bytes = name.as_bytes();
+
+    let luid_start = find_ascii_ci_bytes(bytes, LUID_PREFIX)? + LUID_PREFIX.len();
+    let rest = name.get(luid_start..)?;
     let (high_hex, after_high) = rest.split_once('_')?;
-    let low_rest = after_high.strip_prefix("0x")?;
+    let low_rest = after_high
+        .strip_prefix("0x")
+        .or_else(|| after_high.strip_prefix("0X"))?;
     let low_hex = low_rest.split('_').next()?;
 
     let high_bits = u32::from_str_radix(high_hex, 16).ok()?;
     let low = u32::from_str_radix(low_hex, 16).ok()?;
 
-    let engtype_start = lower.find("engtype_")? + "engtype_".len();
-    let engtype = lower.get(engtype_start..)?.trim();
-    if engtype.is_empty() {
-        return None;
-    }
+    let engtype_start = find_ascii_ci_bytes(bytes, ENGTYPE_PREFIX)? + ENGTYPE_PREFIX.len();
+    let engtype = EngineTypeKey::from_str_trimmed(name.get(engtype_start..)?)?;
 
-    Some((AdapterLuid::new(high_bits as i32, low), engtype.to_owned()))
+    Some((AdapterLuid::new(high_bits as i32, low), engtype))
+}
+
+/// Parses `(luid, engtype)` from a Windows PDH GPU Engine instance name such as
+/// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`.
+///
+/// Matching is ASCII case-insensitive for both `luid_` and `engtype_` tokens.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_gpu_engine_instance(name: &str) -> Option<(AdapterLuid, String)> {
+    let (luid, key) = parse_gpu_engine_instance_key(name)?;
+    Some((luid, key.as_str().to_owned()))
 }
 
 /// Aggregates PDH `\GPU Engine(*)\Utilization Percentage` samples to match Task Manager:
@@ -47,6 +227,7 @@ pub(crate) fn parse_gpu_engine_instance(name: &str) -> Option<(AdapterLuid, Stri
 ///
 /// Returns `None` when no physical adapters exist; returns `Some(0)` when physical adapters
 /// exist but have no active engine instances at the sampling instant.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn aggregate_gpu_utilization<'a>(
     physical_luids: &HashSet<AdapterLuid>,
     samples: impl IntoIterator<Item = (&'a str, f64)>,
@@ -55,30 +236,20 @@ pub(crate) fn aggregate_gpu_utilization<'a>(
         return None;
     }
 
-    let mut by_engine: HashMap<(AdapterLuid, String), f64> = HashMap::new();
+    let mut scratch = GpuAggregationScratch::default();
     for (instance_name, value) in samples {
         if !value.is_finite() || value < 0.0 {
             continue;
         }
-        let Some((luid, engtype)) = parse_gpu_engine_instance(instance_name) else {
+        let Some((luid, engtype)) = parse_gpu_engine_instance_key(instance_name) else {
             continue;
         };
         if !physical_luids.contains(&luid) {
             continue;
         }
-        *by_engine.entry((luid, engtype)).or_insert(0.0) += value;
+        scratch.record(luid, engtype, value);
     }
-
-    let mut by_adapter: HashMap<AdapterLuid, f64> = HashMap::new();
-    for ((luid, _engtype), total) in by_engine {
-        let entry = by_adapter.entry(luid).or_insert(0.0);
-        if total > *entry {
-            *entry = total;
-        }
-    }
-
-    let peak = by_adapter.values().copied().fold(0.0_f64, f64::max);
-    Some(peak.round().clamp(0.0, 100.0) as u8)
+    Some(scratch.finish_peak())
 }
 
 #[cfg(target_os = "windows")]
@@ -96,12 +267,15 @@ mod platform {
     };
     use windows::core::w;
 
-    use super::{AdapterLuid, aggregate_gpu_utilization};
+    use super::{AdapterLuid, GpuAggregationScratch, parse_gpu_engine_instance_utf16};
 
     const ERROR_SUCCESS: u32 = 0;
     const PDH_NO_DATA: u32 = 0x8000_07D5;
     const MAX_ARRAY_RETRIES: usize = 4;
     const MAX_BUFFER_BYTES: u32 = 16 * 1024 * 1024;
+    /// Shrink `buffer` back down when it exceeds 64 KiB and less than 25% is actually used.
+    const SHRINK_THRESHOLD_WORDS: usize = 8 * 1024;
+    const MIN_SHRUNK_WORDS: usize = 2 * 1024;
 
     /// Native DXGI + PDH GPU utilization sampler that never wakes sleeping dGPUs.
     pub(crate) struct GpuSampler {
@@ -109,6 +283,7 @@ mod platform {
         query: Option<PDH_HQUERY>,
         counter: PDH_HCOUNTER,
         buffer: Vec<u64>,
+        scratch: GpuAggregationScratch,
         sample_error_logged: bool,
     }
 
@@ -166,6 +341,7 @@ mod platform {
                 query: Some(query),
                 counter,
                 buffer: Vec::new(),
+                scratch: GpuAggregationScratch::default(),
                 sample_error_logged: false,
             }
         }
@@ -176,6 +352,7 @@ mod platform {
                 query: None,
                 counter: PDH_HCOUNTER(std::ptr::null_mut()),
                 buffer: Vec::new(),
+                scratch: GpuAggregationScratch::default(),
                 sample_error_logged: false,
             }
         }
@@ -185,9 +362,12 @@ mod platform {
             self.query.is_some().then_some(0)
         }
 
-        /// Collects the latest GPU utilization peak across all physical adapters.
+        /// Collects the latest GPU utilization peak across all physical adapters without steady-state heap allocations.
         pub(crate) fn sample(&mut self) -> Option<u8> {
             let query = self.query?;
+            if self.physical_luids.is_empty() {
+                return None;
+            }
             // SAFETY: `query` is valid and owned exclusively by `self`.
             let collect_status = unsafe { PdhCollectQueryData(query) };
             if collect_status != ERROR_SUCCESS {
@@ -244,44 +424,73 @@ mod platform {
                 return None;
             }
             if item_count == 0 {
+                self.maybe_shrink_buffer(0);
                 return Some(0);
             }
 
+            let buf_byte_len = self.buffer.len().saturating_mul(size_of::<u64>());
             let needed_bytes =
                 (item_count as usize).saturating_mul(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
-            if needed_bytes > self.buffer.len().saturating_mul(size_of::<u64>()) {
+            if needed_bytes > buf_byte_len {
                 return None;
             }
 
+            let buf_start = self.buffer.as_ptr() as usize;
+            let buf_end = buf_start.saturating_add(buf_byte_len);
+            let mut actual_used_bytes = needed_bytes;
+
+            self.scratch.reset();
             let items_ptr = self.buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
             // SAFETY: `PdhGetFormattedCounterArrayW` returned `ERROR_SUCCESS` and wrote `item_count`
             // initialized items into `self.buffer` which stays alive for this slice borrow.
             let items = unsafe { std::slice::from_raw_parts(items_ptr, item_count as usize) };
 
-            let mut parsed_samples = Vec::with_capacity(items.len());
             for item in items {
-                let cstatus = item.FmtValue.CStatus;
-                if cstatus != PDH_CSTATUS_VALID_DATA && cstatus != PDH_CSTATUS_NEW_DATA {
-                    continue;
-                }
                 if item.szName.is_null() {
                     continue;
                 }
                 // SAFETY: `szName` is guaranteed non-null and null-terminated inside `self.buffer`.
-                let Ok(name) = (unsafe { item.szName.to_string() }) else {
+                let units = unsafe { item.szName.as_wide() };
+                let name_addr = item.szName.0 as usize;
+                if name_addr >= buf_start && name_addr < buf_end {
+                    let end_offset = (name_addr - buf_start)
+                        .saturating_add((units.len() + 1).saturating_mul(size_of::<u16>()));
+                    actual_used_bytes = actual_used_bytes.max(end_offset);
+                }
+
+                let cstatus = item.FmtValue.CStatus;
+                if cstatus != PDH_CSTATUS_VALID_DATA && cstatus != PDH_CSTATUS_NEW_DATA {
                     continue;
-                };
+                }
                 // SAFETY: We requested `PDH_FMT_DOUBLE` and verified `CStatus` is valid/new data.
                 let value = unsafe { item.FmtValue.Anonymous.doubleValue };
-                parsed_samples.push((name, value));
+                if !value.is_finite() || value < 0.0 {
+                    continue;
+                }
+                let Some((luid, engtype)) = parse_gpu_engine_instance_utf16(units) else {
+                    continue;
+                };
+                if !self.physical_luids.contains(&luid) {
+                    continue;
+                }
+                self.scratch.record(luid, engtype, value);
             }
 
-            aggregate_gpu_utilization(
-                &self.physical_luids,
-                parsed_samples
-                    .iter()
-                    .map(|(name, val)| (name.as_str(), *val)),
-            )
+            let peak = self.scratch.finish_peak();
+            self.maybe_shrink_buffer(actual_used_bytes);
+            Some(peak)
+        }
+
+        fn maybe_shrink_buffer(&mut self, actual_used_bytes: usize) {
+            if self.buffer.len() <= SHRINK_THRESHOLD_WORDS {
+                return;
+            }
+            let used_words = actual_used_bytes.div_ceil(size_of::<u64>());
+            if used_words.saturating_mul(4) < self.buffer.len() {
+                let target_words = used_words.saturating_mul(2).max(MIN_SHRUNK_WORDS);
+                self.buffer.truncate(target_words);
+                self.buffer.shrink_to_fit();
+            }
         }
 
         fn log_sample_failure(&mut self, stage: &'static str, status: u32) {

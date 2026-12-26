@@ -3,6 +3,8 @@ use crate::{PhysicalRect, PlatformWindowHandle, WinPlatformError};
 #[cfg(target_os = "windows")]
 use crate::hwnd::to_hwnd;
 #[cfg(target_os = "windows")]
+use crate::internal::rect_from_win32;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
@@ -551,16 +553,6 @@ fn read_monitor_info(hmonitor: HMONITOR) -> Result<MonitorInfo, WinPlatformError
     let work = rect_from_win32(info.rcWork);
     let is_primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
     Ok(MonitorInfo::new(bounds, work, scale_factor, is_primary))
-}
-
-#[cfg(target_os = "windows")]
-fn rect_from_win32(rect: RECT) -> PhysicalRect {
-    PhysicalRect::new(
-        rect.left,
-        rect.top,
-        rect.right.saturating_sub(rect.left),
-        rect.bottom.saturating_sub(rect.top),
-    )
 }
 
 #[cfg(test)]

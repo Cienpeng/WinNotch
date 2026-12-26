@@ -93,40 +93,101 @@ pub(crate) fn dib_to_png(dib: &[u8]) -> Result<(Vec<u8>, u32, u32), WinPlatformE
     Ok((png_bytes, w, h))
 }
 
-/// Decodes PNG bytes into a 32-bit bottom-up `CF_DIB` payload (`BITMAPINFOHEADER` + BGRA pixels).
-pub(crate) fn png_to_dib(png: &[u8]) -> Result<Vec<u8>, WinPlatformError> {
-    let decoded = image::load_from_memory_with_format(png, ImageFormat::Png)
+/// Validates PNG header dimensions and pixel-buffer budget BEFORE decoding into RGBA8.
+pub(crate) fn decode_png_rgba_checked(png: &[u8]) -> Result<(u32, u32, Vec<u8>), WinPlatformError> {
+    let Some((hdr_w, hdr_h)) = png_dimensions(png) else {
+        return Err(WinPlatformError::PlatformCallFailed(
+            "invalid PNG header or dimensions out of range".to_owned(),
+        ));
+    };
+    let expected_bytes = (hdr_w as usize)
+        .checked_mul(hdr_h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            WinPlatformError::PlatformCallFailed("PNG pixel buffer size overflow".to_owned())
+        })?;
+    if expected_bytes > MAX_RAW_PIXEL_BYTES {
+        return Err(WinPlatformError::PlatformCallFailed(
+            "PNG pixel buffer exceeds safety limit".to_owned(),
+        ));
+    }
+
+    let rgba_img = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| WinPlatformError::PlatformCallFailed(format!("decode PNG: {err}")))?
-        .to_rgba8();
-    let (width, height) = decoded.dimensions();
+        .into_rgba8();
+    let (width, height) = rgba_img.dimensions();
     if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return Err(WinPlatformError::PlatformCallFailed(
             "PNG dimensions out of range".to_owned(),
         ));
     }
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| {
+            WinPlatformError::PlatformCallFailed("PNG pixel buffer size overflow".to_owned())
+        })?;
+    if pixel_bytes > MAX_RAW_PIXEL_BYTES {
+        return Err(WinPlatformError::PlatformCallFailed(
+            "PNG pixel buffer exceeds safety limit".to_owned(),
+        ));
+    }
+    Ok((width, height, rgba_img.into_raw()))
+}
 
+/// Returns total byte length (`BITMAPINFOHEADER` + 32-bit BGRA pixels) for a `CF_DIB` payload.
+pub(crate) fn dib_byte_len(width: u32, height: u32) -> Result<usize, WinPlatformError> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .and_then(|bytes| bytes.checked_add(BITMAPINFOHEADER_SIZE))
+        .ok_or_else(|| {
+            WinPlatformError::PlatformCallFailed("DIB buffer size overflow".to_owned())
+        })
+}
+
+/// Writes a 32-bit bottom-up `CF_DIB` (`BITMAPINFOHEADER` + BGRA pixels) directly into `dst`.
+pub(crate) fn write_rgba_as_dib_into(width: u32, height: u32, rgba: &[u8], dst: &mut [u8]) {
     let pixel_bytes = (width as usize) * (height as usize) * 4;
-    let mut out = Vec::with_capacity(BITMAPINFOHEADER_SIZE + pixel_bytes);
-    out.extend_from_slice(&(BITMAPINFOHEADER_SIZE as u32).to_le_bytes());
-    out.extend_from_slice(&(width as i32).to_le_bytes());
-    out.extend_from_slice(&(height as i32).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
-    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
-    out.extend_from_slice(&BI_RGB.to_le_bytes());
-    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
-    out.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
-    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+    debug_assert_eq!(rgba.len(), pixel_bytes);
+    debug_assert!(dst.len() >= BITMAPINFOHEADER_SIZE + pixel_bytes);
 
-    let raw = decoded.as_raw();
+    let hdr = &mut dst[..BITMAPINFOHEADER_SIZE];
+    hdr[0..4].copy_from_slice(&(BITMAPINFOHEADER_SIZE as u32).to_le_bytes());
+    hdr[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+    hdr[8..12].copy_from_slice(&(height as i32).to_le_bytes());
+    hdr[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    hdr[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    hdr[16..20].copy_from_slice(&BI_RGB.to_le_bytes());
+    hdr[20..24].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    hdr[24..28].copy_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    hdr[28..32].copy_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    hdr[32..36].copy_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    hdr[36..40].copy_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
     let row_bytes = (width as usize) * 4;
-    for y in (0..height as usize).rev() {
-        let row = &raw[y * row_bytes..(y + 1) * row_bytes];
-        for px in row.as_chunks::<4>().0 {
-            out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    let dst_pixels = &mut dst[BITMAPINFOHEADER_SIZE..BITMAPINFOHEADER_SIZE + pixel_bytes];
+    for (dst_y, src_y) in (0..height as usize).rev().enumerate() {
+        let src_row = &rgba[src_y * row_bytes..(src_y + 1) * row_bytes];
+        let dst_row = &mut dst_pixels[dst_y * row_bytes..(dst_y + 1) * row_bytes];
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            *dst_px = [src_px[2], src_px[1], src_px[0], src_px[3]];
         }
     }
+}
+
+/// Decodes PNG bytes into a 32-bit bottom-up `CF_DIB` payload (`BITMAPINFOHEADER` + BGRA pixels).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn png_to_dib(png: &[u8]) -> Result<Vec<u8>, WinPlatformError> {
+    let (width, height, rgba) = decode_png_rgba_checked(png)?;
+    let total = dib_byte_len(width, height)?;
+    let mut out = vec![0u8; total];
+    write_rgba_as_dib_into(width, height, &rgba, &mut out);
     Ok(out)
 }
 
@@ -156,9 +217,13 @@ fn decode_32bit_dib(
             r_mask = read_u32_le(dib, mask_base)?;
             g_mask = read_u32_le(dib, mask_base + 4)?;
             b_mask = read_u32_le(dib, mask_base + 8)?;
-            if bi_size >= 56 && dib.len() >= 56 {
-                a_mask = read_u32_le(dib, 52)?;
-            }
+            // 40-byte BITMAPINFOHEADER + 12B masks and 52-byte BITMAPV2INFOHEADER only define
+            // RGB masks; alpha mask only exists starting at 56-byte BITMAPV3INFOHEADER / V4 / V5.
+            a_mask = if bi_size >= 56 && dib.len() >= 56 {
+                read_u32_le(dib, 52)?
+            } else {
+                0
+            };
         }
     }
 

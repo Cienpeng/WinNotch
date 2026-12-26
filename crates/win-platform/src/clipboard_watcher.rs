@@ -13,23 +13,18 @@ use std::sync::mpsc as std_mpsc;
 #[cfg(target_os = "windows")]
 use std::thread;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     RegisterClipboardFormatW, RemoveClipboardFormatListener,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-#[cfg(target_os = "windows")]
 use windows::Win32::System::Ole::CF_HDROP;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
-    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MSG, PostMessageW,
+    PostQuitMessage, TranslateMessage, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY,
 };
 #[cfg(target_os = "windows")]
 use windows::core::w;
@@ -39,6 +34,8 @@ use crate::clipboard_read::{
     RawClipboardData, query_foreground_app_name, read_open_clipboard_payload,
     should_capture_open_clipboard,
 };
+#[cfg(target_os = "windows")]
+use crate::internal::{create_message_window, open_clipboard_with_retry};
 
 /// Captured clipboard content payload produced by the Win32 clipboard watcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,66 +145,45 @@ thread_local! {
 }
 
 #[cfg(target_os = "windows")]
+struct ClipboardListenerGuard(HWND);
+
+#[cfg(target_os = "windows")]
+impl Drop for ClipboardListenerGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            let _ = unsafe { RemoveClipboardFormatListener(self.0) };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn run_watcher_thread(
     init_tx: std_mpsc::SyncSender<Result<isize, WinPlatformError>>,
     tx: mpsc::Sender<ClipboardSnapshot>,
     enabled: Arc<AtomicBool>,
 ) {
-    let hmodule = match unsafe { GetModuleHandleW(None) } {
-        Ok(module) => module,
+    let window_guard = match create_message_window(
+        w!("WinNotchClipboardWatcherClass"),
+        w!("WinNotchClipboardWatcher"),
+        Some(clipboard_wnd_proc),
+    ) {
+        Ok(guard) => guard,
         Err(err) => {
-            let _ = init_tx.send(Err(WinPlatformError::PlatformCallFailed(err.to_string())));
+            let _ = init_tx.send(Err(err));
             return;
         }
     };
-    let hinstance = HINSTANCE(hmodule.0);
-    let class_name = w!("WinNotchClipboardWatcherClass");
-    let wc = WNDCLASSEXW {
-        cbSize: size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(clipboard_wnd_proc),
-        hInstance: hinstance,
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-
-    if unsafe { RegisterClassExW(&wc) } == 0 {
-        let last = windows::core::Error::from_thread();
-        if last.code() != ERROR_CLASS_ALREADY_EXISTS.into() {
-            let _ = init_tx.send(Err(WinPlatformError::PlatformCallFailed(last.to_string())));
-            return;
-        }
-    }
-
-    let hwnd = match unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class_name,
-            w!("WinNotchClipboardWatcher"),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            Some(HWND_MESSAGE),
-            None,
-            Some(hinstance),
-            None,
-        )
-    } {
-        Ok(hwnd) => hwnd,
-        Err(err) => {
-            let _ = init_tx.send(Err(WinPlatformError::PlatformCallFailed(err.to_string())));
-            return;
-        }
-    };
+    let hwnd = window_guard.hwnd();
 
     if let Err(err) = unsafe { AddClipboardFormatListener(hwnd) } {
-        let _ = unsafe { DestroyWindow(hwnd) };
         let _ = init_tx.send(Err(WinPlatformError::PlatformCallFailed(format!(
             "AddClipboardFormatListener failed: {err}"
         ))));
         return;
     }
+    // Dropped before `window_guard` (reverse declaration order), guaranteeing
+    // RemoveClipboardFormatListener -> DestroyWindow on every exit path (normal, error, or panic).
+    let _listener_guard = ClipboardListenerGuard(hwnd);
 
     let initial_seq = unsafe { GetClipboardSequenceNumber() };
     WATCHER_STATE.with(|cell| {
@@ -314,7 +290,7 @@ fn handle_clipboard_update() {
     }
 
     let raw = {
-        let Ok(_clipboard) = crate::clipboard_io::open_clipboard_with_retry(3, 15) else {
+        let Ok(_clipboard) = open_clipboard_with_retry(3, 15) else {
             return;
         };
         if !should_capture_open_clipboard(fmt_exclude, fmt_can_history) {

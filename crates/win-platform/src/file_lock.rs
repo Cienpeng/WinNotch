@@ -72,8 +72,7 @@ pub fn terminate_process(pid: u32) -> Result<(), TerminateError> {
 
 #[cfg(any(target_os = "windows", test))]
 fn decode_rm_string(buf: &[u16]) -> String {
-    let end = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end]).trim().to_owned()
+    crate::internal::from_wide_null(buf).trim().to_owned()
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -95,8 +94,7 @@ mod windows_impl {
     use std::path::PathBuf;
 
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS,
-        HANDLE,
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SUCCESS,
     };
     use windows::Win32::System::RestartManager::{
         CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmCritical, RmEndSession, RmGetList,
@@ -107,6 +105,7 @@ mod windows_impl {
 
     use super::{LockingProcess, TerminateError, is_protected_pid, resolve_process_name};
     use crate::drag_out::clean_windows_path_str;
+    use crate::internal::{HandleGuard, to_wide_null};
 
     const MAX_RM_GET_LIST_RETRIES: usize = 4;
 
@@ -116,20 +115,6 @@ mod windows_impl {
         fn drop(&mut self) {
             let _ = unsafe { RmEndSession(self.0) };
         }
-    }
-
-    struct ProcessHandleGuard(HANDLE);
-
-    impl Drop for ProcessHandleGuard {
-        fn drop(&mut self) {
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    fn to_wide_null(s: &str) -> Vec<u16> {
-        let mut wide: Vec<u16> = s.encode_utf16().collect();
-        wide.push(0);
-        wide
     }
 
     pub(super) fn find_locking_processes_impl(
@@ -254,7 +239,7 @@ mod windows_impl {
                 return Err(TerminateError::Failed(err.to_string()));
             }
         };
-        let guard = ProcessHandleGuard(handle);
+        let guard = HandleGuard(handle);
 
         if let Err(err) = unsafe { TerminateProcess(guard.0, 1) } {
             if err.code() == HRESULT::from_win32(ERROR_ACCESS_DENIED.0) {

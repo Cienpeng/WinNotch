@@ -4,6 +4,9 @@ use crate::WinPlatformError;
 use crate::drag_out::clean_windows_path_str;
 
 #[cfg(target_os = "windows")]
+use crate::internal::to_wide_null;
+
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Registry::{
@@ -92,8 +95,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), WinPlatformError> {
             let exe = std::env::current_exe()
                 .map_err(|err| WinPlatformError::PlatformCallFailed(err.to_string()))?;
             let command = format_autostart_command(&exe);
-            let mut wide: Vec<u16> = command.encode_utf16().collect();
-            wide.push(0);
+            let wide = to_wide_null(&command);
             let byte_slice: &[u8] =
                 unsafe { core::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
 

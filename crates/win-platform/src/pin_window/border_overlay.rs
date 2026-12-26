@@ -4,8 +4,7 @@ use pin_window::BorderStyle;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HDC,
-    HGDIOBJ, ReleaseDC, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, GetDC, HDC,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -16,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use crate::internal::{BitmapGuard, MemDcGuard, ScreenDcGuard, SelectObjectGuard};
 use crate::{PhysicalRect, WinPlatformError};
 
 use super::border_pixels::{
@@ -319,10 +319,7 @@ fn apply_strip_layered(
         maximized,
     );
 
-    let _select_guard = SelectGuard {
-        dc: mem_dc,
-        prev: unsafe { SelectObject(mem_dc, bitmap_guard.0.into()) },
-    };
+    let _select_guard = SelectObjectGuard::select(mem_dc, bitmap_guard.0.into());
 
     let dst_pt = POINT {
         x: strip_rect.x,
@@ -354,43 +351,4 @@ fn apply_strip_layered(
         )
     }
     .map_err(|err| WinPlatformError::PlatformCallFailed(err.to_string()))
-}
-
-struct ScreenDcGuard(HDC);
-impl Drop for ScreenDcGuard {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            let _ = unsafe { ReleaseDC(None, self.0) };
-        }
-    }
-}
-
-struct MemDcGuard(HDC);
-impl Drop for MemDcGuard {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            let _ = unsafe { DeleteDC(self.0) };
-        }
-    }
-}
-
-struct BitmapGuard(windows::Win32::Graphics::Gdi::HBITMAP);
-impl Drop for BitmapGuard {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            let _ = unsafe { DeleteObject(self.0.into()) };
-        }
-    }
-}
-
-struct SelectGuard {
-    dc: HDC,
-    prev: HGDIOBJ,
-}
-impl Drop for SelectGuard {
-    fn drop(&mut self) {
-        if !self.prev.0.is_null() {
-            let _ = unsafe { SelectObject(self.dc, self.prev) };
-        }
-    }
 }

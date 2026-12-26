@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+use crate::internal::clear_accent_policy;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
@@ -6,8 +8,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
 };
-#[cfg(target_os = "windows")]
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 #[cfg(target_os = "windows")]
@@ -18,8 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
-#[cfg(target_os = "windows")]
-use windows::core::{s, w};
 
 /// Minimum allowed opacity for floating sticker windows.
 pub const STICKER_MIN_OPACITY: f32 = 0.2;
@@ -173,64 +171,6 @@ pub fn start_window_drag(hwnd: isize) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = hwnd;
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn clear_accent_policy(hwnd: HWND) {
-    const WCA_ACCENT_POLICY: i32 = 19;
-    const ACCENT_DISABLED: i32 = 0;
-
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: i32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: i32,
-        pv_data: *mut core::ffi::c_void,
-        cb_data: usize,
-    }
-
-    static SET_WCA: std::sync::OnceLock<
-        Option<
-            unsafe extern "system" fn(
-                HWND,
-                *mut WindowCompositionAttribData,
-            ) -> windows::core::BOOL,
-        >,
-    > = std::sync::OnceLock::new();
-
-    let func = *SET_WCA.get_or_init(|| unsafe {
-        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-        let proc_fn = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
-        Some(core::mem::transmute::<
-            unsafe extern "system" fn() -> isize,
-            unsafe extern "system" fn(
-                HWND,
-                *mut WindowCompositionAttribData,
-            ) -> windows::core::BOOL,
-        >(proc_fn))
-    });
-
-    if let Some(set_wca) = func {
-        let mut accent = AccentPolicy {
-            accent_state: ACCENT_DISABLED,
-            accent_flags: 0,
-            gradient_color: 0,
-            animation_id: 0,
-        };
-        let mut data = WindowCompositionAttribData {
-            attrib: WCA_ACCENT_POLICY,
-            pv_data: (&raw mut accent).cast(),
-            cb_data: size_of::<AccentPolicy>(),
-        };
-        unsafe {
-            let _ = set_wca(hwnd, &mut data);
-        }
     }
 }
 

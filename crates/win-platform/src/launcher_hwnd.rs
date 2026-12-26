@@ -3,7 +3,7 @@ use crate::{PlatformWindowHandle, WinPlatformError};
 #[cfg(target_os = "windows")]
 use crate::hwnd::{apply_topmost_frame, to_hwnd};
 #[cfg(target_os = "windows")]
-use std::sync::OnceLock;
+use crate::internal::clear_accent_policy;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 #[cfg(target_os = "windows")]
@@ -12,8 +12,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
 };
-#[cfg(target_os = "windows")]
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 #[cfg(target_os = "windows")]
@@ -24,15 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
-#[cfg(target_os = "windows")]
-use windows::core::{s, w};
 
 #[cfg(target_os = "windows")]
 const LAUNCHER_SUBCLASS_ID: usize = 0x574E_4C43;
-#[cfg(target_os = "windows")]
-const WCA_ACCENT_POLICY: i32 = 19;
-#[cfg(target_os = "windows")]
-const ACCENT_DISABLED: i32 = 0;
 
 const STYLE_CAPTION: u32 = 0x00C0_0000;
 const STYLE_THICKFRAME: u32 = 0x0004_0000;
@@ -153,48 +145,7 @@ fn apply_launcher_ex_style(hwnd: HWND) {
 }
 
 #[cfg(target_os = "windows")]
-fn cached_set_wca()
--> Option<unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> windows::core::BOOL>
-{
-    static SET_WCA: OnceLock<
-        Option<
-            unsafe extern "system" fn(
-                HWND,
-                *mut WindowCompositionAttribData,
-            ) -> windows::core::BOOL,
-        >,
-    > = OnceLock::new();
-    *SET_WCA.get_or_init(|| unsafe {
-        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-        let proc_fn = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
-        Some(core::mem::transmute::<
-            unsafe extern "system" fn() -> isize,
-            unsafe extern "system" fn(
-                HWND,
-                *mut WindowCompositionAttribData,
-            ) -> windows::core::BOOL,
-        >(proc_fn))
-    })
-}
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-struct WindowCompositionAttribData {
-    attrib: i32,
-    pv_data: *mut core::ffi::c_void,
-    cb_data: usize,
-}
-
-#[cfg(target_os = "windows")]
 fn apply_launcher_dwm_no_shadow(hwnd: HWND) {
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: i32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
     unsafe {
         // Unconditionally disable DWM non-client rendering/shadow on the HWND.
         // Never call DwmExtendFrameIntoClientArea with -1 or non-zero margins here.
@@ -230,24 +181,11 @@ fn apply_launcher_dwm_no_shadow(hwnd: HWND) {
             (&raw const backdrop).cast(),
             size_of_val(&backdrop) as u32,
         );
-
-        // Cancel GPUI's ACCENT_ENABLE_TRANSPARENTGRADIENT (state=2), which causes a faint
-        // rectangular gray box on Win11 while DirectComposition alpha stays transparent.
-        if let Some(set_wca) = cached_set_wca() {
-            let mut accent = AccentPolicy {
-                accent_state: ACCENT_DISABLED,
-                accent_flags: 0,
-                gradient_color: 0,
-                animation_id: 0,
-            };
-            let mut data = WindowCompositionAttribData {
-                attrib: WCA_ACCENT_POLICY,
-                pv_data: (&raw mut accent).cast(),
-                cb_data: size_of::<AccentPolicy>(),
-            };
-            let _ = set_wca(hwnd, &mut data);
-        }
     }
+
+    // Cancel GPUI's ACCENT_ENABLE_TRANSPARENTGRADIENT (state=2), which causes a faint
+    // rectangular gray box on Win11 while DirectComposition alpha stays transparent.
+    clear_accent_policy(hwnd);
 }
 
 #[cfg(target_os = "windows")]

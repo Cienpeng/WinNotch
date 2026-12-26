@@ -2,13 +2,15 @@
 use std::path::Path;
 
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL};
+use crate::internal::{GlobalLockGuard, HandleGuard, open_clipboard_with_retry};
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::HGLOBAL;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{
     GetClipboardData, IsClipboardFormatAvailable, RegisterClipboardFormatW,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Memory::GlobalSize;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 #[cfg(target_os = "windows")]
@@ -36,7 +38,7 @@ pub fn read_clipboard_image_png() -> Result<Option<(Vec<u8>, u32, u32)>, crate::
     {
         let fmt_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
         let raw = {
-            let _guard = crate::clipboard_io::open_clipboard_with_retry(3, 15)?;
+            let _guard = open_clipboard_with_retry(3, 15)?;
             read_open_clipboard_image(fmt_png)
         };
         let Some(raw) = raw else {
@@ -152,22 +154,16 @@ fn read_unicode_text(max_bytes: usize) -> Option<String> {
     if size == 0 || size > max_bytes {
         return None;
     }
-    let ptr = unsafe { GlobalLock(hglobal) };
-    if ptr.is_null() {
+    let locked = GlobalLockGuard::lock(hglobal)?;
+    let unit_len = size / 2;
+    if unit_len == 0 {
         return None;
     }
-    let unit_len = size / 2;
-    let text = if unit_len == 0 {
-        None
-    } else {
-        // SAFETY: `GlobalLock` returned a valid pointer spanning at least `unit_len` UTF-16 units;
-        // decode directly from the locked slice without intermediate byte/u16 Vec copies.
-        let units = unsafe { core::slice::from_raw_parts(ptr.cast::<u16>(), unit_len) };
-        let nul_pos = units.iter().position(|&u| u == 0).unwrap_or(units.len());
-        Some(String::from_utf16_lossy(&units[..nul_pos]))
-    };
-    let _ = unsafe { GlobalUnlock(hglobal) };
-    text
+    // SAFETY: `GlobalLockGuard` guarantees a valid pointer spanning at least `unit_len` UTF-16
+    // units and automatically calls `GlobalUnlock` on drop.
+    let units = unsafe { core::slice::from_raw_parts(locked.as_ptr().cast::<u16>(), unit_len) };
+    let nul_pos = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    Some(String::from_utf16_lossy(&units[..nul_pos]))
 }
 
 #[cfg(target_os = "windows")]
@@ -181,25 +177,9 @@ fn read_format_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
     if size == 0 || size > max_bytes {
         return None;
     }
-    let ptr = unsafe { GlobalLock(hglobal) };
-    if ptr.is_null() {
-        return None;
-    }
-    let bytes = unsafe { core::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec() };
-    let _ = unsafe { GlobalUnlock(hglobal) };
+    let locked = GlobalLockGuard::lock(hglobal)?;
+    let bytes = unsafe { core::slice::from_raw_parts(locked.as_ptr(), size).to_vec() };
     Some(bytes)
-}
-
-#[cfg(target_os = "windows")]
-struct HandleGuard(HANDLE);
-
-#[cfg(target_os = "windows")]
-impl Drop for HandleGuard {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
 }
 
 #[cfg(target_os = "windows")]

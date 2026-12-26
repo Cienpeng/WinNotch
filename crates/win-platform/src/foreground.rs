@@ -1,9 +1,10 @@
 use crate::WinPlatformError;
+use crate::internal::is_shell_class_utf16;
 
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{HWND, RECT};
+use crate::internal::is_window_cloaked;
 #[cfg(target_os = "windows")]
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Foundation::{HWND, RECT};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -149,20 +150,6 @@ unsafe fn is_hwnd_borderless_fullscreen(hwnd: HWND, is_zoomed: bool) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn is_window_cloaked(hwnd: HWND) -> bool {
-    let mut cloaked = 0_u32;
-    let ok = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        )
-    };
-    ok.is_ok() && cloaked != 0
-}
-
-#[cfg(target_os = "windows")]
 fn is_non_app_overlay_ex_style(ex_style: u32) -> bool {
     is_non_app_overlay_ex_style_bits(ex_style, WS_EX_TOOLWINDOW.0, WS_EX_NOACTIVATE.0)
 }
@@ -170,146 +157,6 @@ fn is_non_app_overlay_ex_style(ex_style: u32) -> bool {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn is_non_app_overlay_ex_style_bits(ex_style: u32, toolwindow: u32, noactivate: u32) -> bool {
     (ex_style & (toolwindow | noactivate)) != 0
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn is_shell_class_utf16(name: &[u16]) -> bool {
-    const PROGMAN: &[u16] = &[
-        b'P' as u16,
-        b'r' as u16,
-        b'o' as u16,
-        b'g' as u16,
-        b'm' as u16,
-        b'a' as u16,
-        b'n' as u16,
-    ];
-    const WORKER_W: &[u16] = &[
-        b'W' as u16,
-        b'o' as u16,
-        b'r' as u16,
-        b'k' as u16,
-        b'e' as u16,
-        b'r' as u16,
-        b'W' as u16,
-    ];
-    const SHELL_TRAY: &[u16] = &[
-        b'S' as u16,
-        b'h' as u16,
-        b'e' as u16,
-        b'l' as u16,
-        b'l' as u16,
-        b'_' as u16,
-        b'T' as u16,
-        b'r' as u16,
-        b'a' as u16,
-        b'y' as u16,
-        b'W' as u16,
-        b'n' as u16,
-        b'd' as u16,
-    ];
-    const SHELL_SEC_TRAY: &[u16] = &[
-        b'S' as u16,
-        b'h' as u16,
-        b'e' as u16,
-        b'l' as u16,
-        b'l' as u16,
-        b'_' as u16,
-        b'S' as u16,
-        b'e' as u16,
-        b'c' as u16,
-        b'o' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'a' as u16,
-        b'r' as u16,
-        b'y' as u16,
-        b'T' as u16,
-        b'r' as u16,
-        b'a' as u16,
-        b'y' as u16,
-        b'W' as u16,
-        b'n' as u16,
-        b'd' as u16,
-    ];
-    const FOREGROUND_STAGING: &[u16] = &[
-        b'F' as u16,
-        b'o' as u16,
-        b'r' as u16,
-        b'e' as u16,
-        b'g' as u16,
-        b'r' as u16,
-        b'o' as u16,
-        b'u' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'S' as u16,
-        b't' as u16,
-        b'a' as u16,
-        b'g' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'g' as u16,
-    ];
-    const MULTITASKING_VIEW: &[u16] = &[
-        b'M' as u16,
-        b'u' as u16,
-        b'l' as u16,
-        b't' as u16,
-        b'i' as u16,
-        b't' as u16,
-        b'a' as u16,
-        b's' as u16,
-        b'k' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'g' as u16,
-        b'V' as u16,
-        b'i' as u16,
-        b'e' as u16,
-        b'w' as u16,
-        b'F' as u16,
-        b'r' as u16,
-        b'a' as u16,
-        b'm' as u16,
-        b'e' as u16,
-    ];
-    const XAML_EXPLORER_ISLAND: &[u16] = &[
-        b'X' as u16,
-        b'a' as u16,
-        b'm' as u16,
-        b'l' as u16,
-        b'E' as u16,
-        b'x' as u16,
-        b'p' as u16,
-        b'l' as u16,
-        b'o' as u16,
-        b'r' as u16,
-        b'e' as u16,
-        b'r' as u16,
-        b'H' as u16,
-        b'o' as u16,
-        b's' as u16,
-        b't' as u16,
-        b'I' as u16,
-        b's' as u16,
-        b'l' as u16,
-        b'a' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'W' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'o' as u16,
-        b'w' as u16,
-    ];
-    name == PROGMAN
-        || name == WORKER_W
-        || name == SHELL_TRAY
-        || name == SHELL_SEC_TRAY
-        || name == FOREGROUND_STAGING
-        || name == MULTITASKING_VIEW
-        || name == XAML_EXPLORER_ISLAND
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

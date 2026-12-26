@@ -4,23 +4,17 @@ use crate::WinPlatformError;
 use crate::drag_out::clean_windows_path_str;
 
 #[cfg(target_os = "windows")]
-use std::marker::PhantomData;
+use crate::internal::{
+    ComStaGuard, GlobalLockGuard, GlobalMemGuard, open_clipboard_with_retry, to_wide_null,
+};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt as _;
 #[cfg(target_os = "windows")]
-use std::time::Duration;
+use windows::Win32::Foundation::HANDLE;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-#[cfg(target_os = "windows")]
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
-};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Ole::CF_HDROP;
 #[cfg(target_os = "windows")]
@@ -76,18 +70,16 @@ pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> Result<usize, WinPlatformEr
             .map_err(|err| WinPlatformError::PlatformCallFailed(format!("GlobalAlloc: {err}")))?;
         let mut mem_guard = GlobalMemGuard::new(hglobal);
 
-        let locked = unsafe { GlobalLock(hglobal) };
-        if locked.is_null() {
-            return Err(WinPlatformError::PlatformCallFailed(
-                "GlobalLock returned null".to_owned(),
-            ));
-        }
-        unsafe {
-            core::ptr::copy_nonoverlapping(payload.as_ptr(), locked.cast::<u8>(), payload.len());
-            let _ = GlobalUnlock(hglobal);
+        {
+            let mut locked = GlobalLockGuard::lock(hglobal).ok_or_else(|| {
+                WinPlatformError::PlatformCallFailed("GlobalLock returned null".to_owned())
+            })?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(payload.as_ptr(), locked.as_mut_ptr(), payload.len());
+            }
         }
 
-        let _clipboard = open_clipboard_with_retry()?;
+        let _clipboard = open_clipboard_with_retry(5, 15)?;
         unsafe { EmptyClipboard() }.map_err(|err| {
             WinPlatformError::PlatformCallFailed(format!("EmptyClipboard: {err}"))
         })?;
@@ -136,8 +128,7 @@ pub fn reveal_in_explorer(path: &Path) -> Result<(), WinPlatformError> {
 
 #[cfg(target_os = "windows")]
 fn reveal_in_explorer_on_bg_thread(clean: &str) {
-    let mut wide: Vec<u16> = clean.encode_utf16().collect();
-    wide.push(0);
+    let wide = to_wide_null(clean);
 
     if let Ok(_com) = ComStaGuard::init() {
         let pidl = unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) };
@@ -167,84 +158,6 @@ fn reveal_in_explorer_on_bg_thread(clean: &str) {
     {
         tracing::warn!(?err, path = clean, "explorer.exe /select fallback failed");
     }
-}
-
-#[cfg(target_os = "windows")]
-struct ComStaGuard(PhantomData<*const ()>);
-
-#[cfg(target_os = "windows")]
-impl ComStaGuard {
-    fn init() -> Result<Self, WinPlatformError> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
-            .map(|()| Self(PhantomData))
-            .map_err(|err| WinPlatformError::PlatformCallFailed(format!("CoInitializeEx: {err}")))
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for ComStaGuard {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct GlobalMemGuard {
-    handle: HGLOBAL,
-    armed: bool,
-}
-
-#[cfg(target_os = "windows")]
-impl GlobalMemGuard {
-    fn new(handle: HGLOBAL) -> Self {
-        Self {
-            handle,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for GlobalMemGuard {
-    fn drop(&mut self) {
-        if self.armed && !self.handle.is_invalid() {
-            let _ = unsafe { GlobalFree(Some(self.handle)) };
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct ClipboardGuard;
-
-#[cfg(target_os = "windows")]
-impl Drop for ClipboardGuard {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseClipboard() };
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn open_clipboard_with_retry() -> Result<ClipboardGuard, WinPlatformError> {
-    let mut last_err = None;
-    for attempt in 0..5 {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => return Ok(ClipboardGuard),
-            Err(err) => {
-                last_err = Some(err);
-                if attempt < 4 {
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-            }
-        }
-    }
-    Err(WinPlatformError::PlatformCallFailed(format!(
-        "OpenClipboard failed after retries: {:?}",
-        last_err
-    )))
 }
 
 #[cfg(test)]

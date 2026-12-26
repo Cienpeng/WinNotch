@@ -4,27 +4,27 @@ use crate::WinPlatformError;
 use crate::drag_out::clean_windows_path_str;
 
 #[cfg(target_os = "windows")]
+use crate::internal::{BitmapGuard, ComStaGuard, IconGuard, MemDcGuard, to_wide_null};
+#[cfg(target_os = "windows")]
 use image::{DynamicImage, ImageFormat, RgbaImage};
 #[cfg(target_os = "windows")]
 use std::io::Cursor;
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, SIZE};
+use windows::Win32::Foundation::SIZE;
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, GetDIBits,
+    GetObjectW, HBITMAP, HGDIOBJ,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-#[cfg(target_os = "windows")]
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
     SHGetFileInfoW, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 #[cfg(target_os = "windows")]
 use windows::core::PCWSTR;
 
@@ -39,10 +39,9 @@ pub fn extract_app_icon_png(path: &Path, size_px: u32) -> Result<Vec<u8>, WinPla
                 "empty app path".to_owned(),
             ));
         }
-        let mut wide: Vec<u16> = clean.encode_utf16().collect();
-        wide.push(0);
+        let wide = to_wide_null(&clean);
 
-        let _com = ComGuard::init_sta();
+        let _com = ComStaGuard::init_best_effort();
         match extract_via_shell_image_factory(&wide, clamped_size) {
             Ok(png) => Ok(png),
             Err(primary_err) => {
@@ -110,73 +109,6 @@ pub(crate) fn bgra_to_rgba(bgra: &[u8], mask_bgra: Option<&[u8]>, unpremultiply:
 }
 
 #[cfg(target_os = "windows")]
-struct ComGuard {
-    should_uninit: bool,
-}
-
-#[cfg(target_os = "windows")]
-impl ComGuard {
-    fn init_sta() -> Self {
-        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if hr.is_ok() {
-            Self {
-                should_uninit: true,
-            }
-        } else {
-            let _ = hr == RPC_E_CHANGED_MODE;
-            Self {
-                should_uninit: false,
-            }
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.should_uninit {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct OwnedBitmap(HBITMAP);
-
-#[cfg(target_os = "windows")]
-impl Drop for OwnedBitmap {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            let _ = unsafe { DeleteObject(HGDIOBJ(self.0.0)) };
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct OwnedDc(HDC);
-
-#[cfg(target_os = "windows")]
-impl Drop for OwnedDc {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            let _ = unsafe { DeleteDC(self.0) };
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct OwnedIcon(HICON);
-
-#[cfg(target_os = "windows")]
-impl Drop for OwnedIcon {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            let _ = unsafe { DestroyIcon(self.0) };
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn extract_via_shell_image_factory(
     wide: &[u16],
     size_px: i32,
@@ -195,7 +127,7 @@ fn extract_via_shell_image_factory(
         )
     }
     .map_err(|err| WinPlatformError::PlatformCallFailed(format!("GetImage: {err}")))?;
-    let bitmap = OwnedBitmap(hbm);
+    let bitmap = BitmapGuard(hbm);
     let (bgra, w, h) = read_bitmap_bgra(bitmap.0)?;
     let rgba = bgra_to_rgba(&bgra, None, true);
     encode_rgba_png(w, h, rgba)
@@ -218,13 +150,13 @@ fn extract_via_shgetfileinfo(wide: &[u16]) -> Result<Vec<u8>, WinPlatformError> 
             "SHGetFileInfoW returned no icon".to_owned(),
         ));
     }
-    let icon = OwnedIcon(sfi.hIcon);
+    let icon = IconGuard(sfi.hIcon);
 
     let mut info = ICONINFO::default();
     unsafe { GetIconInfo(icon.0, &mut info) }
         .map_err(|err| WinPlatformError::PlatformCallFailed(format!("GetIconInfo: {err}")))?;
-    let color_bmp = OwnedBitmap(info.hbmColor);
-    let mask_bmp = OwnedBitmap(info.hbmMask);
+    let color_bmp = BitmapGuard(info.hbmColor);
+    let mask_bmp = BitmapGuard(info.hbmMask);
 
     if color_bmp.0.is_invalid() {
         return Err(WinPlatformError::PlatformCallFailed(
@@ -261,7 +193,7 @@ fn read_bitmap_bgra(hbm: HBITMAP) -> Result<(Vec<u8>, u32, u32), WinPlatformErro
     }
     let width = bmp.bmWidth as u32;
     let height = bmp.bmHeight.unsigned_abs();
-    let dc = OwnedDc(unsafe { CreateCompatibleDC(None) });
+    let dc = MemDcGuard(unsafe { CreateCompatibleDC(None) });
     if dc.0.is_invalid() {
         return Err(WinPlatformError::PlatformCallFailed(
             "CreateCompatibleDC failed".to_owned(),

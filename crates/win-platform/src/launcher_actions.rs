@@ -4,7 +4,7 @@ use crate::WinPlatformError;
 use crate::drag_out::clean_windows_path_str;
 
 #[cfg(target_os = "windows")]
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use crate::internal::{ComStaGuard, to_wide_null};
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Power::SetSuspendState;
 #[cfg(target_os = "windows")]
@@ -77,7 +77,7 @@ pub fn run_system_command(action: PlatformSystemAction) -> Result<(), WinPlatfor
 
 #[cfg(target_os = "windows")]
 fn launch_path_bg(clean: &str, parent_dir: Option<&str>) {
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let _com = ComStaGuard::init_best_effort();
     let file_w = to_wide_null(clean);
     let dir_w = parent_dir.map(to_wide_null);
     let dir_ptr = dir_w
@@ -99,9 +99,6 @@ fn launch_path_bg(clean: &str, parent_dir: Option<&str>) {
             path = clean,
             "[launcher-actions] ShellExecuteW failed"
         );
-    }
-    if com_ok {
-        unsafe { CoUninitialize() };
     }
 }
 
@@ -131,13 +128,10 @@ fn run_system_action_bg(action: PlatformSystemAction) {
             }
         }
         PlatformSystemAction::EmptyRecycleBin => {
-            let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+            let _com = ComStaGuard::init_best_effort();
             let res = unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOSOUND) };
             if let Err(err) = res {
                 tracing::debug!(?err, "[launcher-actions] SHEmptyRecycleBinW result");
-            }
-            if com_ok {
-                unsafe { CoUninitialize() };
             }
         }
     }
@@ -145,7 +139,7 @@ fn run_system_action_bg(action: PlatformSystemAction) {
 
 #[cfg(target_os = "windows")]
 fn try_shell_open_str(target: &str) -> bool {
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let _com = ComStaGuard::init_best_effort();
     let target_w = to_wide_null(target);
     let res = unsafe {
         ShellExecuteW(
@@ -157,9 +151,6 @@ fn try_shell_open_str(target: &str) -> bool {
             SW_SHOWNORMAL,
         )
     };
-    if com_ok {
-        unsafe { CoUninitialize() };
-    }
     res.0 as isize > 32
 }
 
@@ -168,11 +159,4 @@ fn shell_open_str(target: &str) {
     if !try_shell_open_str(target) {
         tracing::warn!(target, "[launcher-actions] ShellExecuteW target failed");
     }
-}
-
-#[cfg(target_os = "windows")]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    let mut v: Vec<u16> = s.encode_utf16().collect();
-    v.push(0);
-    v
 }

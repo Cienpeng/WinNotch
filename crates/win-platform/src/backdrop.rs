@@ -1,8 +1,6 @@
 use crate::WinPlatformError;
 
 #[cfg(target_os = "windows")]
-use crate::PlatformWindowHandle;
-#[cfg(target_os = "windows")]
 use crate::hwnd::to_hwnd;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
@@ -86,7 +84,3 @@ pub(crate) fn apply_sidebar_backdrop_hwnd(hwnd: HWND, backdrop: SidebarBackdrop)
         );
     }
 }
-
-#[cfg(target_os = "windows")]
-#[allow(dead_code)]
-fn _keep_handle_type_used(_: PlatformWindowHandle) {}

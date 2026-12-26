@@ -21,6 +21,7 @@ mod hit_test;
 mod hotkey;
 mod hotkey_keys;
 mod hwnd;
+mod internal;
 mod launcher_actions;
 mod launcher_hwnd;
 mod monitor;
