@@ -132,6 +132,7 @@ pub enum StateEvent {
         total_count: usize,
     },
     ClipboardHistoryChanged,
+    LyricsCacheChanged,
     StickyNotesChanged,
     StickerBoardChanged,
     StickerWindowsChanged,

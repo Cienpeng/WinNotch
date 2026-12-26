@@ -111,7 +111,7 @@ fn add_dedup_persist_and_delete_never_removes_original_file() {
 }
 
 #[test]
-fn reopen_filters_deleted_file_paths() {
+fn reopen_preserves_offline_paths_until_explicit_prune_missing() {
     let dir = make_temp_dir("prune");
     let db_path = dir.join("plugins.db");
     let keep_path = dir.join("keep.png");
@@ -124,10 +124,16 @@ fn reopen_filters_deleted_file_paths() {
     service.add_from_file(&dead_path).expect("add dead");
     assert_eq!(service.list().expect("list").len(), 2);
 
-    std::fs::remove_file(&dead_path).expect("simulate user deleting dead image");
+    std::fs::remove_file(&dead_path).expect("simulate offline or deleted image");
 
+    // Startup open must not synchronously stat or destructively delete offline paths.
     let reopened = StickerBoardService::open(&db_path).expect("reopen service");
-    let items = reopened.list().expect("list");
+    assert_eq!(reopened.list().expect("list before prune").len(), 2);
+
+    // Explicit pruning removes only missing paths and leaves valid ones intact.
+    assert_eq!(reopened.prune_missing().expect("prune missing"), 1);
+    assert_eq!(reopened.prune_missing().expect("prune again no-op"), 0);
+    let items = reopened.list().expect("list after prune");
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].label(), "keep.png");
 

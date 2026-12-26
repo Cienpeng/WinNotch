@@ -5,11 +5,8 @@ mod hover;
 mod pet;
 mod shortcuts;
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +36,7 @@ pub use shortcuts::{
 
 /// Returns the per-user WinNotch configuration and data directory (`%LOCALAPPDATA%/WinNotch`).
 pub fn default_data_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("WinNotch")
+    common::default_data_dir()
 }
 
 /// Returns the default `config.toml` path inside [`default_data_dir`].
@@ -90,60 +85,17 @@ impl AppConfig {
         Self::load_from_path(&default_config_path())
     }
 
-    /// Atomically writes `config.toml` via a unique temporary sibling file and rename with retry.
+    /// Atomically writes `config.toml` via a unique temporary sibling file, `sync_all`, and rename with retry.
     pub fn save_to_path(&self, path: &Path) -> Result<(), CoreStateError> {
-        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
         static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         let _guard = SAVE_LOCK
             .get_or_init(|| Mutex::new(()))
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| CoreStateError::ConfigIo(err.to_string()))?;
-        }
         let serialized = toml::to_string_pretty(self)
             .map_err(|err| CoreStateError::ConfigParse(err.to_string()))?;
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(
-            ".{}.{}.{}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("config.toml"),
-            std::process::id(),
-            seq
-        );
-        let tmp_path = path.with_file_name(tmp_name);
-        let write_result = (|| -> Result<(), std::io::Error> {
-            let mut file = std::fs::File::create(&tmp_path)?;
-            file.write_all(serialized.as_bytes())?;
-            file.flush()?;
-            Ok(())
-        })();
-        if let Err(err) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(CoreStateError::ConfigIo(err.to_string()));
-        }
-        let mut last_err = None;
-        for attempt in 0..3 {
-            match std::fs::rename(&tmp_path, path) {
-                Ok(()) => return Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 => {
-                    last_err = Some(err);
-                    std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
-                }
-                Err(err) => {
-                    last_err = Some(err);
-                    break;
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&tmp_path);
-        Err(CoreStateError::ConfigIo(
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "failed to rename config file".to_owned()),
-        ))
+        common::write_text_atomic(path, &serialized)
+            .map_err(|err| CoreStateError::ConfigIo(err.to_string()))
     }
 
     /// Atomically saves configuration to [`default_config_path`].

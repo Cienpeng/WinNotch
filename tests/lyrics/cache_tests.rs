@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use super::*;
 use crate::LyricLine;
 
@@ -113,8 +115,8 @@ fn wal_size_stays_bounded_across_writes_and_lru_updates() {
 
     let wal_after_inserts = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
     assert!(
-        wal_after_inserts <= 128 * 1024,
-        "WAL exceeded 128 KiB after inserts: {wal_after_inserts}"
+        wal_after_inserts <= 2 * 1024 * 1024 + 128 * 1024,
+        "WAL exceeded configured journal_size_limit after inserts: {wal_after_inserts}"
     );
 
     // Trigger LRU timestamp UPDATE on every row without calling clear_all.
@@ -125,8 +127,8 @@ fn wal_size_stays_bounded_across_writes_and_lru_updates() {
 
     let wal_after_touches = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
     assert!(
-        wal_after_touches <= 128 * 1024,
-        "WAL exceeded 128 KiB after LRU updates: {wal_after_touches}"
+        wal_after_touches <= 2 * 1024 * 1024 + 128 * 1024,
+        "WAL exceeded configured journal_size_limit after LRU updates: {wal_after_touches}"
     );
 
     drop(cache);

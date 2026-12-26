@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+common.workspace = true
 image.workspace = true
 plugins-db.workspace = true
 rusqlite.workspace = true

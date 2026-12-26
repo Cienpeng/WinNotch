@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Semantic category detected for a clipboard entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,21 +207,10 @@ pub enum NewClipboardItem {
 
 /// Formats `updated_at_ms` relative to `now_ms` in concise Chinese (`刚刚 / N 分钟前 / N 小时前 / N 天前`).
 pub fn format_relative_time(updated_at_ms: i64, now_ms: i64) -> String {
-    let diff_secs = (now_ms.saturating_sub(updated_at_ms) / 1000).max(0);
-    if diff_secs < 60 {
-        "刚刚".to_owned()
-    } else if diff_secs < 3600 {
-        format!("{} 分钟前", diff_secs / 60)
-    } else if diff_secs < 86_400 {
-        format!("{} 小时前", diff_secs / 3600)
-    } else {
-        format!("{} 天前", diff_secs / 86_400)
-    }
+    common::format_relative_time(updated_at_ms, now_ms)
 }
 
 /// Returns the current Unix epoch timestamp in milliseconds.
 pub(crate) fn current_time_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as i64)
+    common::current_time_ms()
 }

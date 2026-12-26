@@ -1,7 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 /// Single persisted sticky-note todo item displayed in the sidebar and optionally pinned to the notch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickyNote {
     id: String,
     text: String,

@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use plugins_db::PluginsDb;
-use rusqlite::{OptionalExtension as _, Row, params};
+use rusqlite::{OptionalExtension as _, Row, params, params_from_iter};
 
 use crate::{
     StickerError, StickerItem, StickerSource, is_supported_image_path,
     read_image_dimensions_from_path, read_png_dimensions,
 };
+
+const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS sticker_board_items (
@@ -49,45 +50,17 @@ pub struct StickerBoardService {
 }
 
 impl StickerBoardService {
-    /// Initializes the `sticker_board_items` table on a shared [`PluginsDb`] and prunes stale paths.
+    /// Initializes the `sticker_board_items` table on a shared [`PluginsDb`].
+    ///
+    /// Deliberately avoids synchronous filesystem `is_file()` checks or destructive pruning on
+    /// startup so app launch stays fast and images on offline removable/network drives are never
+    /// permanently lost. Call [`Self::prune_missing`] explicitly when cleanup is desired.
     pub fn open_shared(db: PluginsDb) -> Result<Self, StickerError> {
-        let candidates: Vec<(String, String)> = db.with_conn(|conn| {
-            conn.execute_batch(SCHEMA_SQL)?;
-            let mut stmt = conn.prepare("SELECT id, path FROM sticker_board_items")?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok::<_, StickerError>(out)
-        })?;
-
-        // Probe disk outside the SQLite lock so slow network paths never stall DB access.
-        let invalid_ids: Vec<String> = candidates
-            .into_iter()
-            .filter_map(|(id, raw_path)| {
-                let path = Path::new(&raw_path);
-                (!path.is_file() || !is_supported_image_path(path)).then_some(id)
-            })
-            .collect();
-
-        if !invalid_ids.is_empty() {
-            db.with_conn_mut(|conn| {
-                let tx = conn.transaction()?;
-                for id in invalid_ids {
-                    tx.execute("DELETE FROM sticker_board_items WHERE id = ?1", params![id])?;
-                }
-                tx.commit()?;
-                Ok::<_, StickerError>(())
-            })?;
-        }
-
         let max_order: i64 = db.with_conn(|conn| {
-            let max_val: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) FROM sticker_board_items",
-                [],
-                |row| row.get(0),
-            )?;
+            conn.execute_batch(SCHEMA_SQL)?;
+            let max_val: i64 = conn
+                .prepare_cached("SELECT COALESCE(MAX(sort_order), 0) FROM sticker_board_items")?
+                .query_row([], |row| row.get(0))?;
             Ok::<_, StickerError>(max_val)
         })?;
 
@@ -100,6 +73,60 @@ impl StickerBoardService {
                 next_seq: 1,
             })),
         })
+    }
+
+    /// Removes indexed file-path entries whose target files no longer exist or are unsupported.
+    ///
+    /// Probes filesystem existence outside the SQLite lock and batch-deletes missing rows inside
+    /// a single transaction. Never touches original files on disk.
+    pub fn prune_missing(&self) -> Result<usize, StickerError> {
+        let candidates: Vec<(String, String)> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached("SELECT id, path FROM sticker_board_items")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok::<_, StickerError>(out)
+        })?;
+
+        let invalid_ids: Vec<String> = candidates
+            .into_iter()
+            .filter_map(|(id, raw_path)| {
+                let path = Path::new(&raw_path);
+                (!path.is_file() || !is_supported_image_path(path)).then_some(id)
+            })
+            .collect();
+
+        if invalid_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let removed = self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            let mut count = 0usize;
+            const CHUNK_SIZE: usize = 100;
+            for chunk in invalid_ids.chunks(CHUNK_SIZE) {
+                if chunk.len() == 1 {
+                    count += tx
+                        .prepare_cached("DELETE FROM sticker_board_items WHERE id = ?1")?
+                        .execute(params![&chunk[0]])?;
+                } else {
+                    let placeholders = vec!["?"; chunk.len()].join(", ");
+                    let sql =
+                        format!("DELETE FROM sticker_board_items WHERE id IN ({placeholders})");
+                    count += tx.execute(&sql, params_from_iter(chunk.iter()))?;
+                }
+            }
+            tx.commit()?;
+            Ok::<_, StickerError>(count)
+        })?;
+        if removed > 0 {
+            let _ = self
+                .db
+                .incremental_vacuum_if_fragmented(FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
+        Ok(removed)
     }
 
     /// Opens the default `%LOCALAPPDATA%/WinNotch/plugins.db` and initializes `sticker_board_items`.
@@ -120,7 +147,7 @@ impl StickerBoardService {
     /// Returns all sticker items (persisted paths + in-memory screenshots) ordered newest-first.
     pub fn list(&self) -> Result<Vec<StickerItem>, StickerError> {
         let mut combined: Vec<(i64, StickerItem)> = self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, path, width, height, created_at, sort_order
                  FROM sticker_board_items
                  ORDER BY sort_order DESC",
@@ -151,14 +178,13 @@ impl StickerBoardService {
             }
         }
         self.db.with_conn(|conn| {
-            let found = conn
-                .query_row(
-                    "SELECT id, path, width, height, created_at, sort_order
-                     FROM sticker_board_items
-                     WHERE id = ?1",
-                    params![id],
-                    row_to_item,
-                )
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, path, width, height, created_at, sort_order
+                 FROM sticker_board_items
+                 WHERE id = ?1",
+            )?;
+            let found = stmt
+                .query_row(params![id], row_to_item)
                 .optional()?
                 .map(|(_, item)| item);
             Ok(found)
@@ -179,7 +205,7 @@ impl StickerBoardService {
         }
 
         let normalized = normalize_path(path);
-        let dedup_key = path_dedup_key(&normalized);
+        let dedup_key = common::normalize_path_key_lexical(&normalized);
         let (width, height) = read_image_dimensions_from_path(&normalized)?;
         let now_ms = current_unix_millis();
         let created_at = now_ms / 1_000;
@@ -198,36 +224,31 @@ impl StickerBoardService {
         let inserted = self.db.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
             let exists: bool = tx
-                .query_row(
-                    "SELECT 1 FROM sticker_board_items WHERE path_key = ?1",
-                    params![dedup_key],
-                    |_| Ok(true),
-                )
+                .prepare_cached("SELECT 1 FROM sticker_board_items WHERE path_key = ?1")?
+                .query_row(params![dedup_key], |_| Ok(true))
                 .optional()?
                 .unwrap_or(false);
             if exists {
                 return Ok::<_, StickerError>(false);
             }
-            let db_max: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) FROM sticker_board_items",
-                [],
-                |row| row.get(0),
-            )?;
+            let db_max: i64 = tx
+                .prepare_cached("SELECT COALESCE(MAX(sort_order), 0) FROM sticker_board_items")?
+                .query_row([], |row| row.get(0))?;
             let effective_order = sort_order.max(db_max.saturating_add(1));
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO sticker_board_items
                     (id, path_key, path, width, height, created_at, sort_order)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    dedup_key,
-                    path_str,
-                    i64::from(width),
-                    i64::from(height),
-                    created_at as i64,
-                    effective_order,
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                dedup_key,
+                path_str,
+                i64::from(width),
+                i64::from(height),
+                created_at as i64,
+                effective_order,
+            ])?;
             tx.commit()?;
             Ok(true)
         })?;
@@ -302,11 +323,18 @@ impl StickerBoardService {
                 return Ok(true);
             }
         }
-        self.db.with_conn(|conn| {
-            let changed =
-                conn.execute("DELETE FROM sticker_board_items WHERE id = ?1", params![id])?;
-            Ok(changed > 0)
-        })
+        let deleted = self.db.with_conn(|conn| {
+            let changed = conn
+                .prepare_cached("DELETE FROM sticker_board_items WHERE id = ?1")?
+                .execute(params![id])?;
+            Ok::<_, StickerError>(changed > 0)
+        })?;
+        if deleted {
+            let _ = self
+                .db
+                .incremental_vacuum_if_fragmented(FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
+        Ok(deleted)
     }
 
     /// Clears all sticker index records and in-memory screenshots (never deletes local image files).
@@ -329,18 +357,18 @@ impl StickerBoardService {
     /// Returns `(total_count, logical_bytes)` across persisted path indices and in-memory PNGs.
     pub fn usage(&self) -> Result<(usize, u64), StickerError> {
         let (db_count, db_bytes): (i64, i64) = self.db.with_conn(|conn| {
-            let pair = conn.query_row(
-                "SELECT COUNT(*),
-                        COALESCE(SUM(
-                            LENGTH(CAST(id AS BLOB)) +
-                            LENGTH(CAST(path_key AS BLOB)) +
-                            LENGTH(CAST(path AS BLOB)) +
-                            32
-                        ), 0)
-                 FROM sticker_board_items",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let pair = conn
+                .prepare_cached(
+                    "SELECT COUNT(*),
+                            COALESCE(SUM(
+                                LENGTH(CAST(id AS BLOB)) +
+                                LENGTH(CAST(path_key AS BLOB)) +
+                                LENGTH(CAST(path AS BLOB)) +
+                                32
+                            ), 0)
+                     FROM sticker_board_items",
+                )?
+                .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok::<_, StickerError>(pair)
         })?;
 
@@ -390,35 +418,9 @@ fn row_to_item(row: &Row<'_>) -> rusqlite::Result<(i64, StickerItem)> {
 
 fn normalize_path(path: &Path) -> PathBuf {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    strip_verbatim_prefix(&resolved)
-}
-
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
-fn path_dedup_key(path: &Path) -> String {
-    let cleaned = strip_verbatim_prefix(path);
-    #[cfg(target_os = "windows")]
-    {
-        cleaned.to_string_lossy().to_ascii_lowercase()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        cleaned.to_string_lossy().into_owned()
-    }
+    PathBuf::from(common::strip_verbatim_prefix(&resolved.to_string_lossy()))
 }
 
 fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
+    common::current_time_ms().max(0) as u64
 }

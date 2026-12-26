@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle as TokioJoinHandle;
 
-use crate::{LyricEngine, LyricsError, SyncedLyrics, TrackQuery};
+use crate::{LyricCache, LyricEngine, LyricsError, SyncedLyrics, TrackQuery};
 
 /// Asynchronous lyric lookup state observed by the notch UI.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -52,6 +52,7 @@ impl Drop for WorkerShutdownGuard {
 pub struct LyricController {
     cmd_tx: mpsc::UnboundedSender<WorkerCommand>,
     state_rx: watch::Receiver<TrackLyricsState>,
+    cache_slot: Arc<OnceLock<Option<Arc<LyricCache>>>>,
     _shutdown: Arc<WorkerShutdownGuard>,
 }
 
@@ -82,6 +83,11 @@ impl LyricController {
         rx
     }
 
+    /// Returns a cloned handle to the worker's shared SQLite cache, once initialized.
+    pub fn cache(&self) -> Option<Arc<LyricCache>> {
+        self.cache_slot.get().and_then(Clone::clone)
+    }
+
     /// Returns the latest [`TrackLyricsState`] snapshot.
     pub fn state(&self) -> TrackLyricsState {
         self.state_rx.borrow().clone()
@@ -97,10 +103,12 @@ impl LyricController {
 pub fn start_lyric_service() -> Result<LyricController, LyricsError> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (state_tx, state_rx) = watch::channel(TrackLyricsState::Idle);
+    let cache_slot = Arc::new(OnceLock::new());
+    let worker_cache_slot = Arc::clone(&cache_slot);
 
     let join_handle = thread::Builder::new()
         .name("winnotch-lyrics".to_owned())
-        .spawn(move || run_worker_thread(cmd_rx, state_tx))
+        .spawn(move || run_worker_thread(cmd_rx, state_tx, worker_cache_slot))
         .map_err(|err| LyricsError::ProviderFailed(err.to_string()))?;
 
     let shutdown = Arc::new(WorkerShutdownGuard {
@@ -110,6 +118,7 @@ pub fn start_lyric_service() -> Result<LyricController, LyricsError> {
     Ok(LyricController {
         cmd_tx,
         state_rx,
+        cache_slot,
         _shutdown: shutdown,
     })
 }
@@ -117,6 +126,7 @@ pub fn start_lyric_service() -> Result<LyricController, LyricsError> {
 fn run_worker_thread(
     mut cmd_rx: mpsc::UnboundedReceiver<WorkerCommand>,
     state_tx: watch::Sender<TrackLyricsState>,
+    cache_slot: Arc<OnceLock<Option<Arc<LyricCache>>>>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -130,7 +140,12 @@ fn run_worker_thread(
     };
 
     runtime.block_on(async move {
-        let engine = Arc::new(LyricEngine::with_default_providers());
+        let engine = Arc::new(
+            tokio::task::spawn_blocking(LyricEngine::with_default_providers)
+                .await
+                .unwrap_or_else(|_| LyricEngine::with_components(None, Vec::new())),
+        );
+        let _ = cache_slot.set(engine.cache());
         let (done_tx, mut done_rx) =
             mpsc::unbounded_channel::<(u64, String, Option<SyncedLyrics>)>();
         let mut generation: u64 = 0;
@@ -167,8 +182,11 @@ fn run_worker_thread(
                         let _ = state_tx.send(TrackLyricsState::Idle);
                     }
                     Some(WorkerCommand::ClearCache(reply)) => {
-                        let res = engine.clear_cache();
-                        let _ = reply.send(res);
+                        let eng = engine.clone();
+                        tokio::spawn(async move {
+                            let res = eng.clear_cache_async().await;
+                            let _ = reply.send(res);
+                        });
                     }
                     Some(WorkerCommand::Shutdown) | None => {
                         if let Some(handle) = in_flight.take() {

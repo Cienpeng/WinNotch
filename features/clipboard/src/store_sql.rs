@@ -1,35 +1,25 @@
 use std::path::PathBuf;
 
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params, params_from_iter};
 
 use crate::{ClipboardError, ClipboardItem, ContentKind};
 
-pub(super) const CLIPBOARD_SCHEMA_VERSION: i32 = 2;
-
-pub(super) const PRAGMA_SQL: &str = "
-PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
-PRAGMA cache_size = -512;
-PRAGMA temp_store = MEMORY;
-PRAGMA wal_autocheckpoint = 16;
-PRAGMA journal_size_limit = 65536;
-";
+pub(super) const CLIPBOARD_SCHEMA_VERSION: i32 = 3;
 
 pub(super) const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS clipboard_items (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind          TEXT NOT NULL,
-    text_content  TEXT,
-    image_path    TEXT,
-    image_width   INTEGER,
-    image_height  INTEGER,
-    color_rgba    INTEGER,
-    content_hash  TEXT NOT NULL UNIQUE,
-    source_app    TEXT,
-    pinned        INTEGER NOT NULL DEFAULT 0,
-    updated_at_ms INTEGER NOT NULL
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind             TEXT NOT NULL,
+    text_content     TEXT,
+    image_path       TEXT,
+    image_width      INTEGER,
+    image_height     INTEGER,
+    image_size_bytes INTEGER,
+    color_rgba       INTEGER,
+    content_hash     TEXT NOT NULL UNIQUE,
+    source_app       TEXT,
+    pinned           INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_clipboard_order
     ON clipboard_items (pinned DESC, updated_at_ms DESC, id DESC);
@@ -67,7 +57,7 @@ BEGIN
 END;
 ";
 
-pub(super) const MIGRATE_AU_TRIGGER_SQL: &str = "
+const MIGRATE_AU_TRIGGER_SQL: &str = "
 DROP TRIGGER IF EXISTS clipboard_items_au;
 CREATE TRIGGER clipboard_items_au
 AFTER UPDATE OF text_content, source_app ON clipboard_items
@@ -78,7 +68,12 @@ BEGIN
     INSERT INTO clipboard_fts(rowid, text_content, source_app)
     VALUES (new.id, COALESCE(new.text_content, ''), COALESCE(new.source_app, ''));
 END;
-PRAGMA user_version = 2;
+";
+
+const CREATE_IMAGE_PARTIAL_INDEX_SQL: &str = "
+CREATE INDEX IF NOT EXISTS idx_clipboard_images
+    ON clipboard_items (updated_at_ms ASC, id ASC, pinned, image_path, image_size_bytes)
+    WHERE image_path IS NOT NULL;
 ";
 
 pub(super) struct PreparedItem {
@@ -87,6 +82,7 @@ pub(super) struct PreparedItem {
     pub(super) image_path: Option<String>,
     pub(super) image_width: Option<i64>,
     pub(super) image_height: Option<i64>,
+    pub(super) image_size_bytes: Option<i64>,
     pub(super) color_rgba: Option<[u8; 4]>,
     pub(super) content_hash: String,
     pub(super) source_app: Option<String>,
@@ -101,6 +97,99 @@ pub(super) struct UpsertedRow {
     pub(super) image_height: Option<i64>,
 }
 
+pub(super) struct PruneResult {
+    pub(super) deleted_rows: usize,
+    pub(super) orphan_image_paths: Vec<PathBuf>,
+}
+
+/// Migrates `clipboard.db` to [`CLIPBOARD_SCHEMA_VERSION`] without running `PRAGMA table_info`
+/// on already-migrated databases.
+pub(super) fn migrate_schema(conn: &mut Connection) -> Result<(), ClipboardError> {
+    let version: i32 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    if version >= CLIPBOARD_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    if version < 2 {
+        conn.execute_batch(MIGRATE_AU_TRIGGER_SQL)
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    }
+
+    if !has_column(conn, "clipboard_items", "image_size_bytes")? {
+        conn.execute(
+            "ALTER TABLE clipboard_items ADD COLUMN image_size_bytes INTEGER",
+            [],
+        )
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    }
+
+    // Backfill image_size_bytes once during migration; probe disk outside the write transaction.
+    let missing_sizes: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, image_path FROM clipboard_items
+                 WHERE image_path IS NOT NULL AND image_size_bytes IS NULL",
+            )
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| ClipboardError::Storage(err.to_string()))?);
+        }
+        out
+    };
+
+    let backfilled: Vec<(i64, i64)> = missing_sizes
+        .into_iter()
+        .map(|(id, path)| {
+            let size = std::fs::metadata(&path).map_or(0_i64, |m| {
+                i64::try_from(m.len()).unwrap_or(i64::MAX)
+            });
+            (id, size)
+        })
+        .collect();
+
+    let tx = conn
+        .transaction()
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    if !backfilled.is_empty() {
+        let mut stmt = tx
+            .prepare_cached("UPDATE clipboard_items SET image_size_bytes = ?1 WHERE id = ?2")
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        for (id, size) in backfilled {
+            stmt.execute(params![size, id])
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        }
+    }
+    tx.execute_batch(CREATE_IMAGE_PARTIAL_INDEX_SQL)
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    tx.execute_batch(&format!("PRAGMA user_version = {CLIPBOARD_SCHEMA_VERSION};"))
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    tx.commit()
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, col_name: &str) -> Result<bool, ClipboardError> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    for row in rows {
+        let name = row.map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        if name.eq_ignore_ascii_case(col_name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn upsert_in_tx(
     tx: &Transaction<'_>,
     item: &PreparedItem,
@@ -109,27 +198,33 @@ pub(super) fn upsert_in_tx(
     let color_int = item
         .color_rgba
         .map(|rgba| i64::from(u32::from_be_bytes(rgba)));
-    let row = tx
-        .query_row(
+    let mut stmt = tx
+        .prepare_cached(
             "INSERT INTO clipboard_items (
                 kind, text_content, image_path, image_width, image_height,
-                color_rgba, content_hash, source_app, pinned, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)
+                image_size_bytes, color_rgba, content_hash, source_app, pinned, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)
              ON CONFLICT(content_hash) DO UPDATE SET
                  kind = excluded.kind,
                  image_path = COALESCE(excluded.image_path, clipboard_items.image_path),
                  image_width = COALESCE(excluded.image_width, clipboard_items.image_width),
                  image_height = COALESCE(excluded.image_height, clipboard_items.image_height),
+                 image_size_bytes = COALESCE(excluded.image_size_bytes, clipboard_items.image_size_bytes),
                  color_rgba = excluded.color_rgba,
                  source_app = COALESCE(excluded.source_app, clipboard_items.source_app),
                  updated_at_ms = excluded.updated_at_ms
              RETURNING id, pinned, source_app, image_path, image_width, image_height",
+        )
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    let row = stmt
+        .query_row(
             params![
                 item.kind.as_str(),
                 item.text_content,
                 item.image_path,
                 item.image_width,
                 item.image_height,
+                item.image_size_bytes,
                 color_int,
                 item.content_hash,
                 item.source_app,
@@ -155,20 +250,25 @@ pub(super) fn prune_excess_in_tx(
     tx: &Transaction<'_>,
     max_items: usize,
     keep_id: Option<i64>,
-) -> Result<Vec<String>, ClipboardError> {
+) -> Result<PruneResult, ClipboardError> {
     let total: i64 = tx
-        .query_row("SELECT COUNT(*) FROM clipboard_items", [], |row| row.get(0))
+        .prepare_cached("SELECT COUNT(*) FROM clipboard_items")
+        .map_err(|err| ClipboardError::Storage(err.to_string()))?
+        .query_row([], |row| row.get(0))
         .map_err(|err| ClipboardError::Storage(err.to_string()))?;
     let excess = (total.max(0) as usize).saturating_sub(max_items);
     if excess == 0 {
-        return Ok(Vec::new());
+        return Ok(PruneResult {
+            deleted_rows: 0,
+            orphan_image_paths: Vec::new(),
+        });
     }
 
     let mut ids = Vec::new();
-    let mut paths = Vec::new();
+    let mut orphan_image_paths = Vec::new();
     if let Some(protected) = keep_id {
         let mut stmt = tx
-            .prepare(
+            .prepare_cached(
                 "SELECT id, image_path FROM clipboard_items
                  WHERE pinned = 0 AND id != ?1
                  ORDER BY updated_at_ms ASC, id ASC
@@ -184,12 +284,12 @@ pub(super) fn prune_excess_in_tx(
             let (id, path) = row.map_err(|err| ClipboardError::Storage(err.to_string()))?;
             ids.push(id);
             if let Some(p) = path {
-                paths.push(p);
+                orphan_image_paths.push(PathBuf::from(p));
             }
         }
     } else {
         let mut stmt = tx
-            .prepare(
+            .prepare_cached(
                 "SELECT id, image_path FROM clipboard_items
                  WHERE pinned = 0
                  ORDER BY updated_at_ms ASC, id ASC
@@ -205,23 +305,49 @@ pub(super) fn prune_excess_in_tx(
             let (id, path) = row.map_err(|err| ClipboardError::Storage(err.to_string()))?;
             ids.push(id);
             if let Some(p) = path {
-                paths.push(p);
+                orphan_image_paths.push(PathBuf::from(p));
             }
         }
     }
 
-    for id in ids {
-        tx.execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
+    let deleted_rows = delete_ids_in_tx(tx, &ids)?;
+    Ok(PruneResult {
+        deleted_rows,
+        orphan_image_paths,
+    })
+}
+
+/// Batch-deletes `clipboard_items` rows by ID in chunks to eliminate N+1 `DELETE` roundtrips.
+pub(super) fn delete_ids_in_tx(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+) -> Result<usize, ClipboardError> {
+    const CHUNK_SIZE: usize = 100;
+    let mut deleted = 0usize;
+    for chunk in ids.chunks(CHUNK_SIZE) {
+        if chunk.len() == 1 {
+            let mut stmt = tx
+                .prepare_cached("DELETE FROM clipboard_items WHERE id = ?1")
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+            deleted += stmt
+                .execute(params![chunk[0]])
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+            continue;
+        }
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("DELETE FROM clipboard_items WHERE id IN ({placeholders})");
+        deleted += tx
+            .execute(&sql, params_from_iter(chunk.iter()))
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
     }
-    Ok(paths)
+    Ok(deleted)
 }
 
 pub(super) fn query_unpinned_image_paths(
     tx: &Transaction<'_>,
 ) -> Result<Vec<String>, ClipboardError> {
     let mut stmt = tx
-        .prepare(
+        .prepare_cached(
             "SELECT image_path FROM clipboard_items WHERE pinned = 0 AND image_path IS NOT NULL",
         )
         .map_err(|err| ClipboardError::Storage(err.to_string()))?;

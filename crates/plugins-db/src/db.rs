@@ -1,22 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use common::sqlite::{SqlitePragmaOptions, apply_pragmas, reclaim_sqlite_space, reclaim_sqlite_space_if_fragmented};
 use rusqlite::Connection;
 use thiserror::Error;
 
 /// File name of the shared lightweight plugin metadata database.
 pub const PLUGINS_DB_FILENAME: &str = "plugins.db";
-
-const PRAGMA_SQL: &str = "
-PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
-PRAGMA cache_size = -512;
-PRAGMA temp_store = MEMORY;
-PRAGMA wal_autocheckpoint = 16;
-PRAGMA journal_size_limit = 65536;
-";
 
 /// Errors returned by the shared `plugins.db` SQLite wrapper.
 #[derive(Debug, Error)]
@@ -31,10 +21,7 @@ pub enum PluginsDbError {
 
 /// Returns the default `plugins.db` path (`%LOCALAPPDATA%/WinNotch/plugins.db`).
 pub fn default_db_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("WinNotch")
-        .join(PLUGINS_DB_FILENAME)
+    common::default_data_dir().join(PLUGINS_DB_FILENAME)
 }
 
 /// Thread-safe, cheaply cloneable shared SQLite connection for lightweight plugin tables.
@@ -65,8 +52,7 @@ impl PluginsDb {
     }
 
     fn init_conn(conn: Connection) -> Result<Self, PluginsDbError> {
-        conn.execute_batch(PRAGMA_SQL)?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        apply_pragmas(&conn, SqlitePragmaOptions::default())?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -96,18 +82,17 @@ impl PluginsDb {
     /// Reclaims freed pages and truncates the WAL file to keep `plugins.db` compact.
     pub fn incremental_vacuum(&self) -> Result<(), PluginsDbError> {
         let guard = self.conn.lock().map_err(|_| PluginsDbError::LockPoisoned)?;
-        let auto_vacuum: i64 = guard
-            .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-            .unwrap_or(0);
-        let freelist: i64 = guard
-            .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-            .unwrap_or(0);
-        if auto_vacuum != 2 && freelist > 0 {
-            let _ = guard.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-        } else if freelist > 0 {
-            let _ = guard.execute_batch("PRAGMA incremental_vacuum;");
-        }
-        let _ = guard.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        reclaim_sqlite_space(&guard, true);
+        Ok(())
+    }
+
+    /// Reclaims freed pages only when fragmentation exceeds `min_freelist_pages`.
+    pub fn incremental_vacuum_if_fragmented(
+        &self,
+        min_freelist_pages: i64,
+    ) -> Result<(), PluginsDbError> {
+        let guard = self.conn.lock().map_err(|_| PluginsDbError::LockPoisoned)?;
+        reclaim_sqlite_space_if_fragmented(&guard, min_freelist_pages);
         Ok(())
     }
 }

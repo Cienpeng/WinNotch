@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dirs.workspace = true
+common = { workspace = true, features = ["sqlite"] }
 rusqlite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

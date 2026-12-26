@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Broad file classification used to pick icons and badges in the sidebar UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,33 +103,12 @@ impl StashedFile {
 
 /// Formats a byte count into a compact human-readable string (`B / KB / MB / GB`).
 pub fn format_file_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else {
-        format!("{:.2} GB", b / GB)
-    }
+    common::format_file_size(bytes)
 }
 
 /// Formats `added_at_ms` relative to `now_ms` in concise Chinese (`刚刚 / N 分钟前 / N 小时前 / N 天前`).
 pub fn format_relative_time(added_at_ms: i64, now_ms: i64) -> String {
-    let diff_secs = (now_ms.saturating_sub(added_at_ms) / 1000).max(0);
-    if diff_secs < 60 {
-        "刚刚".to_owned()
-    } else if diff_secs < 3600 {
-        format!("{} 分钟前", diff_secs / 60)
-    } else if diff_secs < 86_400 {
-        format!("{} 小时前", diff_secs / 3600)
-    } else {
-        format!("{} 天前", diff_secs / 86_400)
-    }
+    common::format_relative_time(added_at_ms, now_ms)
 }
 
 /// Summary returned after ingesting a batch of dropped paths.
@@ -158,24 +136,7 @@ pub(crate) struct ProbedFile {
 /// Strips Windows verbatim prefixes (`\\?\`, `\\?\UNC\`) and normalizes separators
 /// and casing on Windows so duplicate drops match reliably.
 pub fn normalize_path_key(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = strip_verbatim_prefix(&resolved.to_string_lossy());
-    #[cfg(windows)]
-    {
-        let mut norm = raw.replace('/', "\\");
-        while norm.len() > 3 && norm.ends_with('\\') {
-            norm.pop();
-        }
-        norm.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        let mut norm = raw;
-        while norm.len() > 1 && norm.ends_with('/') {
-            norm.pop();
-        }
-        norm
-    }
+    common::normalize_path_key(path)
 }
 
 /// Deduplicates a slice of paths using [`normalize_path_key`] while preserving first-seen order.
@@ -247,19 +208,11 @@ pub(crate) fn probe_file_with_key(path: &Path, path_key: String) -> Option<Probe
 
 /// Returns the current Unix epoch timestamp in milliseconds.
 pub(crate) fn current_time_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    common::current_time_ms()
 }
 
 fn strip_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
-    }
+    common::strip_verbatim_prefix(raw)
 }
 
 #[cfg(test)]

@@ -1,7 +1,4 @@
-use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
@@ -36,52 +33,7 @@ pub(super) fn write_json_atomic(path: &Path, value: &Value) -> Result<(), AgentS
 }
 
 pub(super) fn write_text_atomic(path: &Path, content: &str) -> Result<(), AgentStatusError> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| AgentStatusError::Io(err.to_string()))?;
-    }
-
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(
-        ".{}.{}.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("winnotch.tmp"),
-        std::process::id(),
-        seq
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = std::fs::File::create(&tmp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.flush()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(AgentStatusError::Io(err.to_string()));
-    }
-
-    let mut last_err = None;
-    for attempt in 0..3 {
-        match std::fs::rename(&tmp_path, path) {
-            Ok(()) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 => {
-                last_err = Some(err);
-                std::thread::sleep(Duration::from_millis(15 * (attempt as u64 + 1)));
-            }
-            Err(err) => {
-                last_err = Some(err);
-                break;
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&tmp_path);
-    Err(AgentStatusError::Io(
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "原子重命名失败".to_owned()),
-    ))
+    common::write_text_atomic(path, content).map_err(|err| AgentStatusError::Io(err.to_string()))
 }
 
 /// Removes ONLY hook entries matching `is_owned`.
@@ -217,15 +169,7 @@ pub(super) fn extract_exe_from_command(cmd: &str) -> Option<&str> {
 }
 
 pub(super) fn paths_equivalent(a: &str, b: &Path) -> bool {
-    let norm = |s: &str| {
-        let replaced = s.trim().replace('/', "\\");
-        if cfg!(windows) {
-            replaced.to_ascii_lowercase()
-        } else {
-            replaced
-        }
-    };
-    norm(a) == norm(&b.to_string_lossy())
+    common::normalize_path_key_lexical(Path::new(a.trim())) == common::normalize_path_key_lexical(b)
 }
 
 pub(super) fn install_command_hooks(

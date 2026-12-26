@@ -1,22 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, params};
+use common::sqlite::{
+    SqlitePragmaOptions, apply_pragmas, reclaim_sqlite_space, reclaim_sqlite_space_if_fragmented,
+};
+use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 
-use crate::maintenance::{count_readonly, ensure_tag_column, reclaim_sqlite_space};
+use crate::maintenance::{count_readonly, migrate_schema};
 use crate::model::{current_time_ms, deduplicate_paths_with_keys, probe_file_with_key};
 use crate::{BlackholeError, IngestSummary, StashedFile};
 
-const PRAGMA_SQL: &str = "
-PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
-PRAGMA cache_size = -512;
-PRAGMA temp_store = MEMORY;
-PRAGMA wal_autocheckpoint = 16;
-PRAGMA journal_size_limit = 65536;
-";
+const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS stashed_files (
@@ -56,15 +50,13 @@ impl BlackholeService {
 
     /// Opens the per-user blackhole index at `%LOCALAPPDATA%/WinNotch/blackhole.db`.
     pub fn open_default() -> Result<Self, BlackholeError> {
-        let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        let path: PathBuf = base.join("WinNotch").join("blackhole.db");
+        let path: PathBuf = common::default_data_dir().join("blackhole.db");
         Self::open(&path)
     }
 
     /// Counts stashed index rows at the default DB path read-only without mutating WAL.
     pub fn count_default_readonly() -> Result<usize, BlackholeError> {
-        let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        Self::count_readonly(&base.join("WinNotch").join("blackhole.db"))
+        Self::count_readonly(&common::default_data_dir().join("blackhole.db"))
     }
 
     /// Counts stashed index rows at `path` in read-only mode (returns `0` if missing).
@@ -80,12 +72,11 @@ impl BlackholeService {
     }
 
     fn init_conn(conn: Connection) -> Result<Self, BlackholeError> {
-        conn.execute_batch(PRAGMA_SQL)
+        apply_pragmas(&conn, SqlitePragmaOptions::default())
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
-        ensure_tag_column(&conn)?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        migrate_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -129,58 +120,65 @@ impl BlackholeService {
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
 
         let max_ts: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(added_at_ms), 0) FROM stashed_files",
-                [],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT COALESCE(MAX(added_at_ms), 0) FROM stashed_files")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         let mut ts = current_time_ms().max(max_ts.saturating_add(1));
 
         let mut inserted = 0usize;
         let mut updated = 0usize;
-        for entry in probed {
-            let is_dir_int = i64::from(entry.is_dir);
-            let size_i64 = i64::try_from(entry.size_bytes).unwrap_or(i64::MAX);
-            let existed: bool = tx
-                .query_row(
-                    "SELECT 1 FROM stashed_files WHERE path_key = ?1",
-                    params![entry.path_key],
-                    |_| Ok(true),
+        {
+            let mut exists_stmt = tx
+                .prepare_cached("SELECT 1 FROM stashed_files WHERE path_key = ?1")
+                .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+            let mut upsert_stmt = tx
+                .prepare_cached(
+                    "INSERT INTO stashed_files (
+                        path_key, path, name, size_bytes, is_dir, ext, added_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(path_key) DO UPDATE SET
+                         path = excluded.path,
+                         name = excluded.name,
+                         size_bytes = excluded.size_bytes,
+                         is_dir = excluded.is_dir,
+                         ext = excluded.ext,
+                         added_at_ms = excluded.added_at_ms",
                 )
-                .unwrap_or(false);
-            tx.execute(
-                "INSERT INTO stashed_files (
-                    path_key, path, name, size_bytes, is_dir, ext, added_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(path_key) DO UPDATE SET
-                     path = excluded.path,
-                     name = excluded.name,
-                     size_bytes = excluded.size_bytes,
-                     is_dir = excluded.is_dir,
-                     ext = excluded.ext,
-                     added_at_ms = excluded.added_at_ms",
-                params![
-                    entry.path_key,
-                    entry.path,
-                    entry.name,
-                    size_i64,
-                    is_dir_int,
-                    entry.ext,
-                    ts,
-                ],
-            )
-            .map_err(|err| BlackholeError::Storage(err.to_string()))?;
-            if existed {
-                updated += 1;
-            } else {
-                inserted += 1;
+                .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+
+            for entry in probed {
+                let is_dir_int = i64::from(entry.is_dir);
+                let size_i64 = i64::try_from(entry.size_bytes).unwrap_or(i64::MAX);
+                let existed = exists_stmt
+                    .query_row(params![entry.path_key], |_| Ok(true))
+                    .optional()
+                    .map_err(|err| BlackholeError::Storage(err.to_string()))?
+                    .is_some();
+                upsert_stmt
+                    .execute(params![
+                        entry.path_key,
+                        entry.path,
+                        entry.name,
+                        size_i64,
+                        is_dir_int,
+                        entry.ext,
+                        ts,
+                    ])
+                    .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+                if existed {
+                    updated += 1;
+                } else {
+                    inserted += 1;
+                }
+                ts = ts.saturating_add(1);
             }
-            ts = ts.saturating_add(1);
         }
 
         let total_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM stashed_files", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM stashed_files")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         tx.commit()
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
@@ -212,7 +210,7 @@ impl BlackholeService {
                 .lock()
                 .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT id, path, name, size_bytes, is_dir, ext, added_at_ms, tag
                      FROM stashed_files
                      ORDER BY added_at_ms DESC, id DESC",
@@ -279,10 +277,9 @@ impl BlackholeService {
             .lock()
             .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
         let rows = conn
-            .execute(
-                "UPDATE stashed_files SET tag = ?1 WHERE id = ?2",
-                params![normalized, id],
-            )
+            .prepare_cached("UPDATE stashed_files SET tag = ?1 WHERE id = ?2")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .execute(params![normalized, id])
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         Ok(rows > 0)
     }
@@ -299,7 +296,9 @@ impl BlackholeService {
             .lock()
             .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM stashed_files", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM stashed_files")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         Ok(count.max(0) as usize)
     }
@@ -313,8 +312,13 @@ impl BlackholeService {
             .lock()
             .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
         let rows = conn
-            .execute("DELETE FROM stashed_files WHERE id = ?1", params![id])
+            .prepare_cached("DELETE FROM stashed_files WHERE id = ?1")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .execute(params![id])
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        if rows > 0 {
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
         Ok(rows > 0)
     }
 
@@ -326,10 +330,18 @@ impl BlackholeService {
             .conn
             .lock()
             .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
-        conn.execute("DELETE FROM stashed_files WHERE id = ?1", params![id])
+        let rows = conn
+            .prepare_cached("DELETE FROM stashed_files WHERE id = ?1")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .execute(params![id])
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        if rows > 0 {
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
         let remaining: i64 = conn
-            .query_row("SELECT COUNT(*) FROM stashed_files", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM stashed_files")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         Ok(remaining.max(0) as usize)
     }
@@ -345,7 +357,7 @@ impl BlackholeService {
         let removed = conn
             .execute("DELETE FROM stashed_files", [])
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
-        reclaim_sqlite_space(&conn);
+        reclaim_sqlite_space(&conn, true);
         Ok(removed)
     }
 
@@ -359,7 +371,7 @@ impl BlackholeService {
                 .lock()
                 .map_err(|_| BlackholeError::Storage("sqlite lock poisoned".to_owned()))?;
             let mut stmt = conn
-                .prepare("SELECT id, path FROM stashed_files")
+                .prepare_cached("SELECT id, path FROM stashed_files")
                 .map_err(|err| BlackholeError::Storage(err.to_string()))?;
             let rows = stmt
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -376,6 +388,10 @@ impl BlackholeService {
             .filter_map(|(id, path_str)| (!Path::new(&path_str).exists()).then_some(id))
             .collect();
 
+        if missing_ids.is_empty() {
+            return Ok((0, self.count()?));
+        }
+
         let mut conn = self
             .conn
             .lock()
@@ -384,16 +400,32 @@ impl BlackholeService {
             .transaction()
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         let mut removed = 0usize;
-        for id in missing_ids {
-            removed += tx
-                .execute("DELETE FROM stashed_files WHERE id = ?1", params![id])
-                .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        const CHUNK_SIZE: usize = 100;
+        for chunk in missing_ids.chunks(CHUNK_SIZE) {
+            if chunk.len() == 1 {
+                removed += tx
+                    .prepare_cached("DELETE FROM stashed_files WHERE id = ?1")
+                    .map_err(|err| BlackholeError::Storage(err.to_string()))?
+                    .execute(params![chunk[0]])
+                    .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+            } else {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!("DELETE FROM stashed_files WHERE id IN ({placeholders})");
+                removed += tx
+                    .execute(&sql, params_from_iter(chunk.iter()))
+                    .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+            }
         }
         let remaining: i64 = tx
-            .query_row("SELECT COUNT(*) FROM stashed_files", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM stashed_files")
+            .map_err(|err| BlackholeError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
         tx.commit()
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+        if removed > 0 {
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
 
         Ok((removed, remaining.max(0) as usize))
     }

@@ -418,9 +418,16 @@ impl SettingsWindow {
     }
 
     fn refresh_stats(&mut self, cx: &mut Context<Self>) {
-        let (blackhole_service, sticky_note_service, sticker_board_service, clipboard_service) = {
+        let (
+            lyric_cache,
+            blackhole_service,
+            sticky_note_service,
+            sticker_board_service,
+            clipboard_service,
+        ) = {
             let runtime = cx.global::<AppRuntime>();
             (
+                runtime.lyric_controller().and_then(|c| c.cache()),
                 runtime.blackhole_service(),
                 runtime.sticky_note_service(),
                 runtime.sticker_board_service(),
@@ -436,7 +443,12 @@ impl SettingsWindow {
                 .spawn(async move {
                     let everything_running = win_platform::is_everything_running();
                     let data_dir = default_data_dir();
-                    let lyrics_count = Some(LyricCache::count_default_readonly().unwrap_or(0));
+                    let lyrics_count = Some(
+                        lyric_cache
+                            .and_then(|c| c.count().ok())
+                            .or_else(|| LyricCache::count_default_readonly().ok())
+                            .unwrap_or(0),
+                    );
                     let lyrics_bytes = path_size_bytes(&data_dir.join("lyrics.db"))
                         + path_size_bytes(&data_dir.join("lyrics.db-wal"));
                     let blackhole_count = Some(
@@ -543,7 +555,6 @@ impl SettingsWindow {
                         if this
                             .update(cx, |view, cx| {
                                 view.show_toast(is_error, message, cx);
-                                view.refresh_stats(cx);
                             })
                             .is_err()
                         {
@@ -551,6 +562,7 @@ impl SettingsWindow {
                         }
                     }
                     Ok(StateEvent::ClipboardHistoryChanged)
+                    | Ok(StateEvent::LyricsCacheChanged)
                     | Ok(StateEvent::BlackholeCountChanged(_))
                     | Ok(StateEvent::StickyNotesChanged)
                     | Ok(StateEvent::StickerBoardChanged) => {

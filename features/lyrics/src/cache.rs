@@ -1,28 +1,21 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use common::sqlite::{
+    SqlitePragmaOptions, apply_pragmas, count_table_readonly, reclaim_sqlite_space,
+    reclaim_sqlite_space_if_fragmented,
+};
+use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 
 use crate::{LyricsError, SyncedLyrics, TrackQuery, is_likely_non_chinese_lyrics};
 
 /// Maximum number of cached tracks retained in SQLite (`last_accessed_at_ms` LRU eviction).
 pub const MAX_CACHED_LYRICS: usize = 500;
 
-const CACHE_SCHEMA_VERSION: i32 = 2;
+const CACHE_SCHEMA_VERSION: i32 = 3;
 /// Skip writing LRU touch timestamps if the entry was already accessed within this window.
 const LRU_TOUCH_INTERVAL_MS: i64 = 3_600_000;
-
-const PRAGMA_SQL: &str = "
-PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
-PRAGMA cache_size = -512;
-PRAGMA temp_store = MEMORY;
-PRAGMA wal_autocheckpoint = 16;
-PRAGMA journal_size_limit = 65536;
-";
+const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
 
 const TABLE_SQL: &str = "
 CREATE TABLE IF NOT EXISTS lyrics_cache (
@@ -38,16 +31,18 @@ CREATE TABLE IF NOT EXISTS lyrics_cache (
 );
 ";
 
-const INDEX_SQL: &str = "
+const INDEX_V3_SQL: &str = "
 CREATE INDEX IF NOT EXISTS idx_lyrics_lookup
     ON lyrics_cache (title_norm, artist_norm, duration_bucket);
+DROP INDEX IF EXISTS idx_lyrics_lru;
 CREATE INDEX IF NOT EXISTS idx_lyrics_lru
-    ON lyrics_cache (last_accessed_at_ms ASC);
+    ON lyrics_cache (last_accessed_at_ms ASC, updated_at ASC, cache_key ASC);
 ";
 
-/// Thread-safe SQLite lyric cache with LRU capacity eviction and schema self-migration.
+/// Thread-safe, cheaply cloneable SQLite lyric cache with LRU eviction and transactional migration.
+#[derive(Clone)]
 pub struct LyricCache {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     max_entries: usize,
     lru_touch_interval_ms: i64,
 }
@@ -81,34 +76,7 @@ impl LyricCache {
 
     /// Counts cached lyric rows at `path` in read-only mode (returns `0` if the file is missing).
     pub fn count_readonly(path: &Path) -> Result<usize, LyricsError> {
-        if !path.is_file() {
-            return Ok(0);
-        }
-        let query_count = |conn: &Connection| -> Result<usize, LyricsError> {
-            let count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |row| row.get(0))
-                .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-            Ok(count.max(0) as usize)
-        };
-        if let Ok(conn) = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) && let Ok(count) = query_count(&conn)
-        {
-            return Ok(count);
-        }
-        let uri = format!(
-            "file:{}?mode=ro&immutable=1",
-            path.to_string_lossy().replace('\\', "/")
-        );
-        let conn = Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-        query_count(&conn)
+        Ok(count_table_readonly(path, "lyrics_cache").unwrap_or(0))
     }
 
     /// Creates an isolated in-memory SQLite cache (primarily for unit tests).
@@ -124,21 +92,17 @@ impl LyricCache {
     }
 
     fn init_conn(
-        conn: Connection,
+        mut conn: Connection,
         max_entries: usize,
         lru_touch_interval_ms: i64,
     ) -> Result<Self, LyricsError> {
-        conn.execute_batch(PRAGMA_SQL)
+        apply_pragmas(&conn, SqlitePragmaOptions::default())
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
         conn.execute_batch(TABLE_SQL)
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-        ensure_lru_column(&conn)?;
-        conn.execute_batch(INDEX_SQL)
-            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-        run_schema_upgrade(&conn)?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        migrate_schema(&mut conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             max_entries,
             lru_touch_interval_ms,
         })
@@ -151,7 +115,9 @@ impl LyricCache {
             .lock()
             .map_err(|_| LyricsError::CacheFailed("sqlite lock poisoned".to_owned()))?;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM lyrics_cache")
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
         Ok(count.max(0) as usize)
     }
@@ -176,37 +142,45 @@ impl LyricCache {
             .map_err(|_| LyricsError::CacheFailed("sqlite lock poisoned".to_owned()))?;
 
         let exact: Option<(String, String, i64)> = conn
-            .query_row(
-                "SELECT cache_key, payload_json, last_accessed_at_ms FROM lyrics_cache WHERE cache_key = ?1 LIMIT 1",
-                params![exact_key],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            .prepare_cached(
+                "SELECT cache_key, payload_json, last_accessed_at_ms
+                 FROM lyrics_cache WHERE cache_key = ?1 LIMIT 1",
             )
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .query_row(params![exact_key], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
 
         let row = if exact.is_some() {
             exact
         } else if bucket > 0 {
-            conn.query_row(
+            conn.prepare_cached(
                 "SELECT cache_key, payload_json, last_accessed_at_ms FROM lyrics_cache
                  WHERE title_norm = ?1 AND artist_norm = ?2
                    AND duration_bucket BETWEEN ?3 AND ?4
                  ORDER BY ABS(duration_bucket - ?5), updated_at DESC
                  LIMIT 1",
+            )
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .query_row(
                 params![title_norm, artist_norm, bucket - 1, bucket + 1, bucket],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
         } else {
-            conn.query_row(
+            conn.prepare_cached(
                 "SELECT cache_key, payload_json, last_accessed_at_ms FROM lyrics_cache
                  WHERE title_norm = ?1 AND artist_norm = ?2
                  ORDER BY updated_at DESC
                  LIMIT 1",
-                params![title_norm, artist_norm],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .query_row(params![title_norm, artist_norm], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
         };
@@ -216,13 +190,14 @@ impl LyricCache {
         };
         match serde_json::from_str::<SyncedLyrics>(&json) {
             Ok(parsed) => {
-                let now_ms = current_time_ms();
+                let now_ms = common::current_time_ms();
                 if now_ms.saturating_sub(last_accessed) >= self.lru_touch_interval_ms
                     && let Ok(touch_ms) = next_access_ms(&conn)
-                    && let Err(err) = conn.execute(
-                        "UPDATE lyrics_cache SET last_accessed_at_ms = ?1 WHERE cache_key = ?2",
-                        params![touch_ms, cache_key],
-                    )
+                    && let Err(err) = conn
+                        .prepare_cached(
+                            "UPDATE lyrics_cache SET last_accessed_at_ms = ?1 WHERE cache_key = ?2",
+                        )
+                        .and_then(|mut stmt| stmt.execute(params![touch_ms, cache_key]))
                 {
                     tracing::debug!(%cache_key, ?err, "[lyrics] failed to bump LRU timestamp");
                 }
@@ -230,10 +205,9 @@ impl LyricCache {
             }
             Err(err) => {
                 tracing::warn!(%cache_key, ?err, "[lyrics] corrupt cache JSON, deleting row");
-                let _ = conn.execute(
-                    "DELETE FROM lyrics_cache WHERE cache_key = ?1",
-                    params![cache_key],
-                );
+                let _ = conn
+                    .prepare_cached("DELETE FROM lyrics_cache WHERE cache_key = ?1")
+                    .and_then(|mut stmt| stmt.execute(params![cache_key]));
                 Ok(None)
             }
         }
@@ -251,11 +225,13 @@ impl LyricCache {
             .lock()
             .map_err(|_| LyricsError::CacheFailed("sqlite lock poisoned".to_owned()))?;
         let rows = conn
-            .execute(
-                "DELETE FROM lyrics_cache WHERE cache_key = ?1",
-                params![cache_key],
-            )
+            .prepare_cached("DELETE FROM lyrics_cache WHERE cache_key = ?1")
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .execute(params![cache_key])
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+        if rows > 0 {
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
         Ok(rows > 0)
     }
 
@@ -268,7 +244,7 @@ impl LyricCache {
         let removed = conn
             .execute("DELETE FROM lyrics_cache", [])
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-        reclaim_sqlite_space(&conn);
+        reclaim_sqlite_space(&conn, true);
         Ok(removed)
     }
 
@@ -283,7 +259,7 @@ impl LyricCache {
         let cache_key = format!("{title_norm}::{artist_norm}::{bucket}");
         let payload_json = serde_json::to_string(lyrics)
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-        let updated_at = current_time_secs();
+        let updated_at = common::current_unix_secs() as i64;
         let track_dur = lyrics.track_duration_ms.map(|d| d as i64);
 
         let mut conn = self
@@ -295,46 +271,78 @@ impl LyricCache {
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
 
         let access_ms = next_access_ms(&tx)?;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT OR REPLACE INTO lyrics_cache (
                 cache_key, title_norm, artist_norm, duration_bucket,
                 source, track_duration_ms, payload_json, updated_at, last_accessed_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                cache_key,
-                title_norm,
-                artist_norm,
-                bucket,
-                lyrics.source,
-                track_dur,
-                payload_json,
-                updated_at,
-                access_ms,
-            ],
         )
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+        .execute(params![
+            cache_key,
+            title_norm,
+            artist_norm,
+            bucket,
+            lyrics.source,
+            track_dur,
+            payload_json,
+            updated_at,
+            access_ms,
+        ])
         .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
 
         let total: i64 = tx
-            .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM lyrics_cache")
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
         let excess = (total.max(0) as usize).saturating_sub(self.max_entries);
         if excess > 0 {
-            tx.execute(
+            tx.prepare_cached(
                 "DELETE FROM lyrics_cache
                  WHERE cache_key IN (
                      SELECT cache_key FROM lyrics_cache
                      ORDER BY last_accessed_at_ms ASC, updated_at ASC, cache_key ASC
                      LIMIT ?1
                  )",
-                params![excess as i64],
             )
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+            .execute(params![excess as i64])
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
         }
 
         tx.commit()
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+        if excess > 0 {
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
         Ok(())
     }
+}
+
+fn migrate_schema(conn: &mut Connection) -> Result<(), LyricsError> {
+    let version: i32 = conn
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    if version >= CACHE_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    if version < 2 {
+        ensure_lru_column(conn)?;
+        run_schema_upgrade_v2(conn)?;
+    }
+
+    let tx = conn
+        .transaction()
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    tx.execute_batch(INDEX_V3_SQL)
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    tx.execute_batch(&format!("PRAGMA user_version = {CACHE_SCHEMA_VERSION};"))
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    tx.commit()
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    Ok(())
 }
 
 fn ensure_lru_column(conn: &Connection) -> Result<(), LyricsError> {
@@ -365,15 +373,12 @@ fn ensure_lru_column(conn: &Connection) -> Result<(), LyricsError> {
     Ok(())
 }
 
-fn run_schema_upgrade(conn: &Connection) -> Result<(), LyricsError> {
-    let version: i32 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
+fn run_schema_upgrade_v2(conn: &mut Connection) -> Result<(), LyricsError> {
+    let tx = conn
+        .transaction()
         .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-    if version >= CACHE_SCHEMA_VERSION {
-        return Ok(());
-    }
 
-    let purged_lrclib = conn
+    let purged_lrclib = tx
         .execute(
             "DELETE FROM lyrics_cache WHERE LOWER(source) = 'lrclib'",
             [],
@@ -381,7 +386,7 @@ fn run_schema_upgrade(conn: &Connection) -> Result<(), LyricsError> {
         .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
 
     let stale_keys: Vec<String> = {
-        let mut stmt = conn
+        let mut stmt = tx
             .prepare("SELECT cache_key, payload_json FROM lyrics_cache")
             .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
         let rows = stmt
@@ -404,22 +409,24 @@ fn run_schema_upgrade(conn: &Connection) -> Result<(), LyricsError> {
     };
 
     let purged_untranslated = stale_keys.len();
-    for key in stale_keys {
-        conn.execute(
-            "DELETE FROM lyrics_cache WHERE cache_key = ?1",
-            params![key],
-        )
-        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    const CHUNK_SIZE: usize = 100;
+    for chunk in stale_keys.chunks(CHUNK_SIZE) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("DELETE FROM lyrics_cache WHERE cache_key IN ({placeholders})");
+        tx.execute(&sql, params_from_iter(chunk.iter()))
+            .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
     }
 
-    conn.execute_batch(&format!("PRAGMA user_version = {CACHE_SCHEMA_VERSION};"))
+    tx.execute_batch("PRAGMA user_version = 2;")
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
+    tx.commit()
         .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
 
     if purged_lrclib > 0 || purged_untranslated > 0 {
         tracing::info!(
             purged_lrclib,
             purged_untranslated,
-            "[lyrics] upgraded cache schema to v{CACHE_SCHEMA_VERSION}"
+            "[lyrics] upgraded cache schema to v2"
         );
     }
     Ok(())
@@ -427,45 +434,15 @@ fn run_schema_upgrade(conn: &Connection) -> Result<(), LyricsError> {
 
 fn next_access_ms(conn: &Connection) -> Result<i64, LyricsError> {
     let max_ts: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(last_accessed_at_ms), 0) FROM lyrics_cache",
-            [],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT COALESCE(MAX(last_accessed_at_ms), 0) FROM lyrics_cache")
+        .map_err(|err| LyricsError::CacheFailed(err.to_string()))?
+        .query_row([], |row| row.get(0))
         .map_err(|err| LyricsError::CacheFailed(err.to_string()))?;
-    Ok(current_time_ms().max(max_ts.saturating_add(1)))
+    Ok(common::current_time_ms().max(max_ts.saturating_add(1)))
 }
 
 fn default_cache_path() -> PathBuf {
-    let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-    base.join("WinNotch").join("lyrics.db")
-}
-
-fn reclaim_sqlite_space(conn: &Connection) {
-    let auto_vacuum: i64 = conn
-        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-        .unwrap_or(0);
-    let freelist: i64 = conn
-        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if auto_vacuum != 2 && freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-    } else if freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
-    }
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-}
-
-fn current_time_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
-fn current_time_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    common::default_data_dir().join("lyrics.db")
 }
 
 #[cfg(test)]

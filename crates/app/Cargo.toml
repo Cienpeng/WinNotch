@@ -13,6 +13,7 @@ name = "winnotch"
 path = "src/main.rs"
 
 [dependencies]
+common.workspace = true
 core-state.workspace = true
 plugins-db.workspace = true
 win-platform.workspace = true

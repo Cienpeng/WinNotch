@@ -153,9 +153,8 @@ impl StickyNoteTabView {
                 .background_executor()
                 .spawn(async move { service.add(&payload) })
                 .await;
-            let _ = this.update(cx, |view, cx| match result {
+            let _ = this.update(cx, |view, _| match result {
                 Ok(Some(_)) => {
-                    view.refresh_items(cx);
                     view.notify_changed();
                 }
                 Ok(None) => {}
@@ -182,9 +181,8 @@ impl StickyNoteTabView {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |view, cx| match result {
+            let _ = this.update(cx, |view, _| match result {
                 Ok(true) => {
-                    view.refresh_items(cx);
                     view.notify_changed();
                 }
                 Ok(false) => {}
@@ -205,9 +203,8 @@ impl StickyNoteTabView {
                 .background_executor()
                 .spawn(async move { service.delete(&id) })
                 .await;
-            let _ = this.update(cx, |view, cx| match result {
+            let _ = this.update(cx, |view, _| match result {
                 Ok(true) => {
-                    view.refresh_items(cx);
                     view.notify_changed();
                 }
                 Ok(false) => {}

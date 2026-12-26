@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
 };
 #[cfg(target_os = "windows")]
-use windows_core::PCWSTR;
+use windows::core::PCWSTR;
 
 /// Primary icon resource ordinal compiled into `winnotch.exe` by `crates/app/build.rs`.
 pub const APP_ICON_RESOURCE_ID: u16 = 1;

@@ -151,6 +151,7 @@ impl SidebarView {
                     | Ok(StateEvent::BlackholeCountChanged(_))
                     | Ok(StateEvent::BlackholeFilesIngested { .. })
                     | Ok(StateEvent::ClipboardHistoryChanged)
+                    | Ok(StateEvent::LyricsCacheChanged)
                     | Ok(StateEvent::StickyNotesChanged)
                     | Ok(StateEvent::StickerBoardChanged)
                     | Ok(StateEvent::StickerWindowsChanged)

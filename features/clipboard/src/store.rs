@@ -1,16 +1,21 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{Connection, OpenFlags, params, types::Value};
+use common::sqlite::{
+    SqlitePragmaOptions, apply_pragmas, count_table_readonly, reclaim_sqlite_space,
+    reclaim_sqlite_space_if_fragmented,
+};
+use rusqlite::{Connection, OptionalExtension as _, params, types::Value};
 
 use crate::classifier::classify_text;
 use crate::hash::hash_with_domain;
 use crate::model::current_time_ms;
 use crate::store_sql::{
-    CLIPBOARD_SCHEMA_VERSION, MIGRATE_AU_TRIGGER_SQL, PRAGMA_SQL, PreparedItem, SCHEMA_SQL,
-    escape_like_pattern, normalize_source_app, prune_excess_in_tx, query_unpinned_image_paths,
-    remove_orphan_files, row_to_item, upsert_in_tx,
+    PreparedItem, SCHEMA_SQL, delete_ids_in_tx, escape_like_pattern, migrate_schema,
+    normalize_source_app, prune_excess_in_tx, query_unpinned_image_paths, remove_orphan_files,
+    row_to_item, upsert_in_tx,
 };
 use crate::{ClipboardError, ClipboardItem, ClipboardQuery, ContentKind, NewClipboardItem};
 
@@ -19,6 +24,38 @@ pub const DEFAULT_MAX_HISTORY_ITEMS: usize = 100;
 /// Default total disk budget for cached clipboard PNG screenshots (100 MiB).
 pub const DEFAULT_MAX_IMAGE_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 
+const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
+
+/// RAII guard preventing `cleanup_orphan_images` from deleting a newly written PNG before commit.
+struct InFlightImageGuard {
+    map: Arc<Mutex<HashMap<PathBuf, usize>>>,
+    path: PathBuf,
+}
+
+impl InFlightImageGuard {
+    fn acquire(map: &Arc<Mutex<HashMap<PathBuf, usize>>>, path: PathBuf) -> Self {
+        let mut guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+        *guard.entry(path.clone()).or_insert(0) += 1;
+        Self {
+            map: Arc::clone(map),
+            path,
+        }
+    }
+}
+
+impl Drop for InFlightImageGuard {
+    fn drop(&mut self) {
+        let mut guard = self.map.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(count) = guard.get_mut(&self.path) {
+            if *count <= 1 {
+                guard.remove(&self.path);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 /// Thread-safe semantic clipboard history store backed by SQLite FTS5 (`trigram`) and disk PNG cache.
 #[derive(Clone)]
 pub struct ClipboardService {
@@ -26,6 +63,7 @@ pub struct ClipboardService {
     images_dir: PathBuf,
     max_items: Arc<AtomicUsize>,
     max_image_cache_bytes: Arc<AtomicU64>,
+    in_flight_images: Arc<Mutex<HashMap<PathBuf, usize>>>,
 }
 
 impl ClipboardService {
@@ -84,8 +122,7 @@ impl ClipboardService {
         max_items: usize,
         max_image_cache_bytes: u64,
     ) -> Result<Self, ClipboardError> {
-        let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        let root = base.join("WinNotch");
+        let root = common::default_data_dir();
         Self::open_with_limits(
             &root.join("clipboard.db"),
             &root.join("clipboard_images"),
@@ -96,40 +133,12 @@ impl ClipboardService {
 
     /// Counts stored clipboard rows at the default DB path read-only without mutating WAL.
     pub fn count_default_readonly() -> Result<usize, ClipboardError> {
-        let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        Self::count_readonly(&base.join("WinNotch").join("clipboard.db"))
+        Self::count_readonly(&common::default_data_dir().join("clipboard.db"))
     }
 
     /// Counts stored clipboard rows at `db_path` in read-only mode (returns `0` if missing).
     pub fn count_readonly(db_path: &Path) -> Result<usize, ClipboardError> {
-        if !db_path.is_file() {
-            return Ok(0);
-        }
-        let query_count = |conn: &Connection| -> Result<usize, ClipboardError> {
-            let count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM clipboard_items", [], |row| row.get(0))
-                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-            Ok(usize::try_from(count.max(0)).unwrap_or(0))
-        };
-        if let Ok(conn) = Connection::open_with_flags(
-            db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) && let Ok(count) = query_count(&conn)
-        {
-            return Ok(count);
-        }
-        let uri = format!(
-            "file:{}?mode=ro&immutable=1",
-            db_path.to_string_lossy().replace('\\', "/")
-        );
-        let conn = Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        query_count(&conn)
+        Ok(count_table_readonly(db_path, "clipboard_items").unwrap_or(0))
     }
 
     /// Creates an isolated in-memory store paired with a directory for image cache files (tests).
@@ -154,28 +163,22 @@ impl ClipboardService {
     }
 
     fn init_conn(
-        conn: Connection,
+        mut conn: Connection,
         images_dir: PathBuf,
         max_items: usize,
         max_image_cache_bytes: u64,
     ) -> Result<Self, ClipboardError> {
-        conn.execute_batch(PRAGMA_SQL)
+        apply_pragmas(&conn, SqlitePragmaOptions::fts_heavy())
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        let schema_version: i32 = conn
-            .query_row("PRAGMA user_version;", [], |row| row.get(0))
-            .unwrap_or(0);
-        if schema_version < CLIPBOARD_SCHEMA_VERSION {
-            conn.execute_batch(MIGRATE_AU_TRIGGER_SQL)
-                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        }
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        migrate_schema(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             images_dir,
             max_items: Arc::new(AtomicUsize::new(max_items.max(1))),
             max_image_cache_bytes: Arc::new(AtomicU64::new(max_image_cache_bytes.max(1))),
+            in_flight_images: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -198,17 +201,15 @@ impl ClipboardService {
         let tx = conn
             .transaction()
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        let mut orphan_paths: Vec<PathBuf> = prune_excess_in_tx(&tx, clamped_items, None)?
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
+        let excess = prune_excess_in_tx(&tx, clamped_items, None)?;
         let image_orphans = prune_image_budget_in_tx(&tx, clamped_bytes, None)?;
-        let pruned_count = orphan_paths.len() + image_orphans.len();
+        let pruned_count = excess.deleted_rows.saturating_add(image_orphans.len());
+        let mut orphan_paths = excess.orphan_image_paths;
         orphan_paths.extend(image_orphans);
         tx.commit()
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         if pruned_count > 0 {
-            reclaim_sqlite_space(&conn);
+            reclaim_sqlite_space(&conn, true);
         }
         drop(conn);
 
@@ -220,7 +221,7 @@ impl ClipboardService {
 
     /// Classifies, deduplicates, persists, and bumps a newly captured clipboard item to top.
     pub fn upsert(&self, item: NewClipboardItem) -> Result<ClipboardItem, ClipboardError> {
-        let (prepared, newly_written_png) = self.prepare_item(item)?;
+        let (prepared, newly_written_png, _in_flight_guard) = self.prepare_item(item)?;
         let res: Result<(ClipboardItem, Vec<PathBuf>), ClipboardError> = (|| {
             let mut conn = self
                 .conn
@@ -231,33 +232,28 @@ impl ClipboardService {
                 .map_err(|err| ClipboardError::Storage(err.to_string()))?;
 
             let max_ts: i64 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(updated_at_ms), 0) FROM clipboard_items",
-                    [],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT COALESCE(MAX(updated_at_ms), 0) FROM clipboard_items")
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?
+                .query_row([], |row| row.get(0))
                 .map_err(|err| ClipboardError::Storage(err.to_string()))?;
             let ts = current_time_ms().max(max_ts.saturating_add(1));
 
             let max_items = self.max_items.load(Ordering::Relaxed);
             let max_image_bytes = self.max_image_cache_bytes.load(Ordering::Relaxed);
             let upserted = upsert_in_tx(&tx, &prepared, ts)?;
-            let mut orphan_paths: Vec<PathBuf> =
-                prune_excess_in_tx(&tx, max_items, Some(upserted.id))?
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect();
+            let excess = prune_excess_in_tx(&tx, max_items, Some(upserted.id))?;
+            let mut total_pruned = excess.deleted_rows;
+            let mut orphan_paths = excess.orphan_image_paths;
             if prepared.kind == ContentKind::Image {
-                orphan_paths.extend(prune_image_budget_in_tx(
-                    &tx,
-                    max_image_bytes,
-                    Some(upserted.id),
-                )?);
+                let image_orphans =
+                    prune_image_budget_in_tx(&tx, max_image_bytes, Some(upserted.id))?;
+                total_pruned = total_pruned.saturating_add(image_orphans.len());
+                orphan_paths.extend(image_orphans);
             }
             tx.commit()
                 .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-            if !orphan_paths.is_empty() {
-                reclaim_sqlite_space_if_fragmented(&conn);
+            if total_pruned > 0 {
+                reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
             }
             let saved = ClipboardItem {
                 id: upserted.id,
@@ -277,13 +273,32 @@ impl ClipboardService {
 
         match res {
             Ok((saved, orphan_paths)) => {
+                drop(_in_flight_guard);
                 remove_orphan_files(&orphan_paths);
                 Ok(saved)
             }
             Err(err) => {
                 if let Some(path) = newly_written_png {
-                    remove_orphan_files(&[path]);
+                    let is_referenced = self
+                        .conn
+                        .lock()
+                        .ok()
+                        .and_then(|conn| {
+                            conn.prepare_cached(
+                                "SELECT 1 FROM clipboard_items WHERE image_path = ?1 LIMIT 1",
+                            )
+                            .ok()?
+                            .query_row(params![path.to_string_lossy()], |_| Ok(true))
+                            .optional()
+                            .ok()
+                            .flatten()
+                        })
+                        .unwrap_or(false);
+                    if !is_referenced {
+                        remove_orphan_files(&[path]);
+                    }
                 }
+                drop(_in_flight_guard);
                 Err(err)
             }
         }
@@ -358,7 +373,7 @@ impl ClipboardService {
         ));
 
         let mut stmt = conn
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(values.iter()), row_to_item)
@@ -378,7 +393,9 @@ impl ClipboardService {
             .lock()
             .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM clipboard_items", [], |row| row.get(0))
+            .prepare_cached("SELECT COUNT(*) FROM clipboard_items")
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?
+            .query_row([], |row| row.get(0))
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         Ok(usize::try_from(count.max(0)).unwrap_or(0))
     }
@@ -389,12 +406,13 @@ impl ClipboardService {
             .conn
             .lock()
             .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
-        let pinned_i64: i64 = conn
-            .query_row(
+        let mut stmt = conn
+            .prepare_cached(
                 "UPDATE clipboard_items SET pinned = CASE WHEN pinned = 0 THEN 1 ELSE 0 END WHERE id = ?1 RETURNING pinned",
-                params![id],
-                |row| row.get(0),
             )
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        let pinned_i64: i64 = stmt
+            .query_row(params![id], |row| row.get(0))
             .map_err(|err| match err {
                 rusqlite::Error::QueryReturnedNoRows => {
                     ClipboardError::InvalidInput(format!("clipboard item {id} not found"))
@@ -415,16 +433,15 @@ impl ClipboardService {
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
 
         let image_path: Option<Option<String>> = tx
-            .query_row(
-                "DELETE FROM clipboard_items WHERE id = ?1 RETURNING image_path",
-                params![id],
-                |row| row.get(0),
-            )
-            .ok();
+            .prepare_cached("DELETE FROM clipboard_items WHERE id = ?1 RETURNING image_path")
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?
+            .query_row(params![id], |row| row.get(0))
+            .optional()
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         tx.commit()
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         if image_path.is_some() {
-            reclaim_sqlite_space_if_fragmented(&conn);
+            reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
         }
         drop(conn);
 
@@ -453,48 +470,66 @@ impl ClipboardService {
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         tx.commit()
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        reclaim_sqlite_space(&conn);
+        reclaim_sqlite_space(&conn, true);
         drop(conn);
 
         remove_orphan_files(&orphan_paths);
         Ok(removed)
     }
 
-    /// Removes PNG files inside `images_dir` that are no longer referenced by any row.
+    /// Removes PNG files inside `images_dir` that are no longer referenced by any row
+    /// or currently being written by an in-flight `upsert`.
     pub fn cleanup_orphan_images(&self) -> Result<usize, ClipboardError> {
-        let referenced: std::collections::HashSet<PathBuf> = {
-            let conn = self
-                .conn
-                .lock()
-                .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
-            let mut stmt = conn
-                .prepare("SELECT image_path FROM clipboard_items WHERE image_path IS NOT NULL")
-                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-            let mut set = std::collections::HashSet::new();
-            for row in rows {
-                let path = row.map_err(|err| ClipboardError::Storage(err.to_string()))?;
-                set.insert(PathBuf::from(path));
-            }
-            set
-        };
-
+        // Scan disk BEFORE acquiring DB/in-flight locks so any concurrent upsert started before
+        // this scan is guaranteed to appear in either `referenced` (committed) or `in_flight_images`.
         let Ok(entries) = std::fs::read_dir(&self.images_dir) else {
             return Ok(0);
         };
-        let mut orphans = Vec::new();
+        let mut candidates = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             let is_png = path
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
-            if is_png && path.is_file() && !referenced.contains(&path) {
-                orphans.push(path);
+            if is_png && path.is_file() {
+                candidates.push(path);
             }
         }
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+
+        let referenced: HashSet<PathBuf> = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT image_path FROM clipboard_items WHERE image_path IS NOT NULL",
+                )
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+            let mut set = HashSet::new();
+            for row in rows {
+                let path = row.map_err(|err| ClipboardError::Storage(err.to_string()))?;
+                set.insert(PathBuf::from(path));
+            }
+            let in_flight = self
+                .in_flight_images
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            set.extend(in_flight.keys().cloned());
+            set
+        };
+
+        let orphans: Vec<PathBuf> = candidates
+            .into_iter()
+            .filter(|path| !referenced.contains(path))
+            .collect();
         let removed = orphans.len();
         if !orphans.is_empty() {
             remove_orphan_files(&orphans);
@@ -505,7 +540,7 @@ impl ClipboardService {
     fn prepare_item(
         &self,
         item: NewClipboardItem,
-    ) -> Result<(PreparedItem, Option<PathBuf>), ClipboardError> {
+    ) -> Result<(PreparedItem, Option<PathBuf>, Option<InFlightImageGuard>), ClipboardError> {
         match item {
             NewClipboardItem::Text { text, source_app } => {
                 if text.trim().is_empty() {
@@ -522,10 +557,12 @@ impl ClipboardService {
                         image_path: None,
                         image_width: None,
                         image_height: None,
+                        image_size_bytes: None,
                         color_rgba: class.color_rgba,
                         content_hash,
                         source_app: normalize_source_app(source_app),
                     },
+                    None,
                     None,
                 ))
             }
@@ -542,19 +579,20 @@ impl ClipboardService {
                     ));
                 }
                 let max_image_bytes = self.max_image_cache_bytes.load(Ordering::Relaxed);
-                if png_bytes.len() as u64 > max_image_bytes {
+                let byte_len = png_bytes.len() as u64;
+                if byte_len > max_image_bytes {
                     return Err(ClipboardError::InvalidInput(format!(
-                        "image payload ({} bytes) exceeds configured image cache budget ({max_image_bytes} bytes)",
-                        png_bytes.len()
+                        "image payload ({byte_len} bytes) exceeds configured image cache budget ({max_image_bytes} bytes)"
                     )));
                 }
                 let content_hash = hash_with_domain(b"img", &png_bytes);
                 let path = self.images_dir.join(format!("{content_hash}.png"));
+                let guard = InFlightImageGuard::acquire(&self.in_flight_images, path.clone());
                 let mut wrote_new = None;
-                if !path.exists() {
-                    std::fs::create_dir_all(&self.images_dir)
-                        .map_err(|err| ClipboardError::Io(err.to_string()))?;
-                    std::fs::write(&path, &png_bytes)
+                let existing_intact = std::fs::metadata(&path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == byte_len);
+                if !existing_intact {
+                    common::write_bytes_atomic(&path, &png_bytes)
                         .map_err(|err| ClipboardError::Io(err.to_string()))?;
                     wrote_new = Some(path.clone());
                 }
@@ -565,11 +603,13 @@ impl ClipboardService {
                         image_path: Some(path.to_string_lossy().into_owned()),
                         image_width: Some(i64::from(width)),
                         image_height: Some(i64::from(height)),
+                        image_size_bytes: Some(i64::try_from(byte_len).unwrap_or(i64::MAX)),
                         color_rgba: None,
                         content_hash,
                         source_app: normalize_source_app(source_app),
                     },
                     wrote_new,
+                    Some(guard),
                 ))
             }
         }
@@ -581,20 +621,23 @@ fn prune_image_budget_in_tx(
     max_bytes: u64,
     keep_id: Option<i64>,
 ) -> Result<Vec<PathBuf>, ClipboardError> {
-    let rows: Vec<(i64, String, bool)> = {
+    let rows: Vec<(i64, String, bool, u64)> = {
         let mut stmt = tx
-            .prepare(
-                "SELECT id, image_path, pinned FROM clipboard_items
+            .prepare_cached(
+                "SELECT id, image_path, pinned, COALESCE(image_size_bytes, 0)
+                 FROM clipboard_items
                  WHERE image_path IS NOT NULL
                  ORDER BY updated_at_ms ASC, id ASC",
             )
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         let mapped = stmt
             .query_map([], |row| {
+                let size_i64: i64 = row.get(3)?;
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)? != 0,
+                    size_i64.max(0) as u64,
                 ))
             })
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
@@ -605,64 +648,29 @@ fn prune_image_budget_in_tx(
         out
     };
 
-    let mut total_bytes = 0u64;
-    let mut sizes = Vec::with_capacity(rows.len());
-    for (id, path_str, pinned) in rows {
-        let size = std::fs::metadata(&path_str).map_or(0, |m| m.len());
-        total_bytes = total_bytes.saturating_add(size);
-        sizes.push((id, path_str, pinned, size));
-    }
+    let mut total_bytes: u64 = rows
+        .iter()
+        .fold(0u64, |acc, (_, _, _, size)| acc.saturating_add(*size));
     if total_bytes <= max_bytes {
         return Ok(Vec::new());
     }
+
+    let mut ids_to_delete = Vec::new();
     let mut orphans = Vec::new();
-    for (id, path_str, pinned, size) in sizes {
+    for (id, path_str, pinned, size) in rows {
         if total_bytes <= max_bytes {
             break;
         }
         if pinned || keep_id == Some(id) {
             continue;
         }
-        if tx
-            .execute("DELETE FROM clipboard_items WHERE id = ?1", params![id])
-            .is_ok()
-        {
-            total_bytes = total_bytes.saturating_sub(size);
-            orphans.push(PathBuf::from(path_str));
-        }
+        ids_to_delete.push(id);
+        orphans.push(PathBuf::from(path_str));
+        total_bytes = total_bytes.saturating_sub(size);
+    }
+
+    if !ids_to_delete.is_empty() {
+        delete_ids_in_tx(tx, &ids_to_delete)?;
     }
     Ok(orphans)
-}
-
-fn reclaim_sqlite_space_if_fragmented(conn: &Connection) {
-    const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
-    let freelist: i64 = conn
-        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if freelist < FREELIST_RECLAIM_THRESHOLD_PAGES {
-        return;
-    }
-    let auto_vacuum: i64 = conn
-        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if auto_vacuum == 2 {
-        let _ = conn.execute_batch("PRAGMA incremental_vacuum(64);");
-    } else {
-        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-    }
-}
-
-fn reclaim_sqlite_space(conn: &Connection) {
-    let auto_vacuum: i64 = conn
-        .query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-        .unwrap_or(0);
-    let freelist: i64 = conn
-        .query_row("PRAGMA freelist_count;", [], |row| row.get(0))
-        .unwrap_or(0);
-    if auto_vacuum != 2 && freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-    } else if freelist > 0 {
-        let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
-    }
-    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }

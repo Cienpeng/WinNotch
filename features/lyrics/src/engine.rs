@@ -49,12 +49,27 @@ impl LyricEngine {
         Self { cache, providers }
     }
 
+    /// Returns a cloned handle to the underlying shared SQLite cache, if initialized.
+    pub fn cache(&self) -> Option<Arc<LyricCache>> {
+        self.cache.clone()
+    }
+
     /// Clears all persisted cache rows through the engine's owned SQLite connection.
     pub fn clear_cache(&self) -> Result<usize, crate::LyricsError> {
         match &self.cache {
             Some(cache) => cache.clear_all(),
             None => Ok(0),
         }
+    }
+
+    /// Clears persisted cache rows off the async runtime thread via `spawn_blocking`.
+    pub async fn clear_cache_async(&self) -> Result<usize, crate::LyricsError> {
+        let Some(cache) = self.cache.clone() else {
+            return Ok(0);
+        };
+        tokio::task::spawn_blocking(move || cache.clear_all())
+            .await
+            .map_err(|err| crate::LyricsError::CacheFailed(err.to_string()))?
     }
 
     /// Resolves validated synchronized lyrics with bilingual translation preference and fallback.
@@ -73,7 +88,7 @@ impl LyricEngine {
             "[lyrics] resolve start"
         );
 
-        if let Some(cached) = self.try_read_cache(title, query) {
+        if let Some(cached) = self.try_read_cache(title, query).await {
             return Some(cached);
         }
 
@@ -93,7 +108,7 @@ impl LyricEngine {
                         "[lyrics] provider hit"
                     );
                     if lyrics.has_translation() {
-                        return Some(self.cache_and_return(query, lyrics));
+                        return Some(self.cache_and_return(query, lyrics).await);
                     }
                     if fallback_untranslated.is_none() {
                         let has_more_domestic = providers[idx + 1..]
@@ -110,7 +125,7 @@ impl LyricEngine {
                             fallback_untranslated = Some(lyrics);
                             continue;
                         }
-                        return Some(self.cache_and_return(query, lyrics));
+                        return Some(self.cache_and_return(query, lyrics).await);
                     }
                 }
                 Ok(Ok(None)) => {
@@ -122,53 +137,76 @@ impl LyricEngine {
         }
 
         if let Some(fallback) = fallback_untranslated {
-            return Some(self.cache_and_return(query, fallback));
+            return Some(self.cache_and_return(query, fallback).await);
         }
 
         tracing::debug!(title, lines = 0, "[lyrics] resolve miss");
         None
     }
 
-    fn try_read_cache(&self, title: &str, query: &TrackQuery) -> Option<SyncedLyrics> {
-        let cache = self.cache.as_ref()?;
-        match cache.get_with_key(query) {
-            Ok(Some((cache_key, mut cached))) => match sanitize_and_validate(query, &mut cached) {
-                Ok(()) => {
-                    tracing::debug!(
-                        title,
-                        source = %cached.source,
-                        lines = cached.lines.len(),
-                        has_translation = cached.has_translation(),
-                        "[lyrics] cache hit"
-                    );
-                    Some(cached)
-                }
-                Err(reason) => {
-                    tracing::debug!(
-                        %cache_key,
-                        source = %cached.source,
-                        ?reason,
-                        "[lyrics] evicting dirty cache entry"
-                    );
-                    if let Err(err) = cache.delete_by_key(&cache_key) {
-                        tracing::warn!(?err, "[lyrics] cache eviction failed");
+    async fn try_read_cache(&self, title: &str, query: &TrackQuery) -> Option<SyncedLyrics> {
+        let cache = self.cache.clone()?;
+        let query_owned = query.clone();
+        let title_owned = title.to_owned();
+        let res = tokio::task::spawn_blocking(move || {
+            match cache.get_with_key(&query_owned) {
+                Ok(Some((cache_key, mut cached))) => {
+                    match sanitize_and_validate(&query_owned, &mut cached) {
+                        Ok(()) => {
+                            tracing::debug!(
+                                title = %title_owned,
+                                source = %cached.source,
+                                lines = cached.lines.len(),
+                                has_translation = cached.has_translation(),
+                                "[lyrics] cache hit"
+                            );
+                            Some(cached)
+                        }
+                        Err(reason) => {
+                            tracing::debug!(
+                                %cache_key,
+                                source = %cached.source,
+                                ?reason,
+                                "[lyrics] evicting dirty cache entry"
+                            );
+                            if let Err(err) = cache.delete_by_key(&cache_key) {
+                                tracing::warn!(?err, "[lyrics] cache eviction failed");
+                            }
+                            None
+                        }
                     }
+                }
+                Ok(None) => None,
+                Err(err) => {
+                    tracing::warn!(?err, "[lyrics] cache read failed");
                     None
                 }
-            },
-            Ok(None) => None,
+            }
+        })
+        .await;
+        match res {
+            Ok(opt) => opt,
             Err(err) => {
-                tracing::warn!(?err, "[lyrics] cache read failed");
+                tracing::warn!(?err, "[lyrics] cache read task failed");
                 None
             }
         }
     }
 
-    fn cache_and_return(&self, query: &TrackQuery, lyrics: SyncedLyrics) -> SyncedLyrics {
-        if let Some(cache) = &self.cache
-            && let Err(err) = cache.put(query, &lyrics)
-        {
-            tracing::warn!(?err, "[lyrics] cache write failed");
+    async fn cache_and_return(&self, query: &TrackQuery, lyrics: SyncedLyrics) -> SyncedLyrics {
+        let Some(cache) = self.cache.clone() else {
+            return lyrics;
+        };
+        let query_owned = query.clone();
+        let lyrics_for_write = lyrics.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            if let Err(err) = cache.put(&query_owned, &lyrics_for_write) {
+                tracing::warn!(?err, "[lyrics] cache write failed");
+            }
+        })
+        .await;
+        if let Err(err) = res {
+            tracing::warn!(?err, "[lyrics] cache write task failed");
         }
         lyrics
     }

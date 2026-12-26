@@ -7,11 +7,12 @@ members = [
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.3"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+common = { path = "crates/common" }
 core-state = { path = "crates/core-state" }
 plugins-db = { path = "crates/plugins-db" }
 win-platform = { path = "crates/win-platform" }

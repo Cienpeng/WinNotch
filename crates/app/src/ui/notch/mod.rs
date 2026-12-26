@@ -410,6 +410,7 @@ impl NotchView {
                 }
             }
             StateEvent::ClipboardHistoryChanged
+            | StateEvent::LyricsCacheChanged
             | StateEvent::StickerBoardChanged
             | StateEvent::StickerWindowsChanged
             | StateEvent::LauncherVisibilityChanged(_)

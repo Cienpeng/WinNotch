@@ -1,12 +1,13 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use plugins_db::PluginsDb;
 use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::{StickyNote, StickyNoteError};
+
+const FREELIST_RECLAIM_THRESHOLD_PAGES: i64 = 64;
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS sticky_notes (
@@ -18,6 +19,9 @@ CREATE TABLE IF NOT EXISTS sticky_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_sticky_notes_order
     ON sticky_notes (sort_order DESC);
+CREATE INDEX IF NOT EXISTS idx_sticky_notes_pinned
+    ON sticky_notes (sort_order DESC)
+    WHERE pinned != 0;
 ";
 
 /// Thread-safe, cheaply cloneable sticky-note service backed by the `sticky_notes` table
@@ -60,7 +64,7 @@ impl StickyNoteService {
     /// Returns all sticky notes ordered from newest to oldest.
     pub fn list(&self) -> Result<Vec<StickyNote>, StickyNoteError> {
         self.db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, text, pinned, created_at
                  FROM sticky_notes
                  ORDER BY sort_order DESC",
@@ -77,17 +81,14 @@ impl StickyNoteService {
     /// Returns the unique note currently pinned to the top notch, if any.
     pub fn active_pinned(&self) -> Result<Option<StickyNote>, StickyNoteError> {
         self.db.with_conn(|conn| {
-            let note = conn
-                .query_row(
-                    "SELECT id, text, pinned, created_at
-                     FROM sticky_notes
-                     WHERE pinned = 1
-                     ORDER BY sort_order DESC
-                     LIMIT 1",
-                    [],
-                    row_to_note,
-                )
-                .optional()?;
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, text, pinned, created_at
+                 FROM sticky_notes
+                 WHERE pinned != 0
+                 ORDER BY sort_order DESC
+                 LIMIT 1",
+            )?;
+            let note = stmt.query_row([], row_to_note).optional()?;
             Ok(note)
         })
     }
@@ -108,16 +109,14 @@ impl StickyNoteService {
 
         self.db.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-            let next_order: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sticky_notes",
-                [],
-                |row| row.get(0),
-            )?;
-            tx.execute(
+            let next_order: i64 = tx
+                .prepare_cached("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sticky_notes")?
+                .query_row([], |row| row.get(0))?;
+            tx.prepare_cached(
                 "INSERT INTO sticky_notes (id, text, pinned, created_at, sort_order)
                  VALUES (?1, ?2, 0, ?3, ?4)",
-                params![note.id(), note.text(), created_at as i64, next_order],
-            )?;
+            )?
+            .execute(params![note.id(), note.text(), created_at as i64, next_order])?;
             tx.commit()?;
             Ok::<_, StickyNoteError>(())
         })?;
@@ -132,28 +131,22 @@ impl StickyNoteService {
         self.db.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
             let current: Option<i64> = tx
-                .query_row(
-                    "SELECT pinned FROM sticky_notes WHERE id = ?1",
-                    params![id],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT pinned FROM sticky_notes WHERE id = ?1")?
+                .query_row(params![id], |row| row.get(0))
                 .optional()?;
             let Some(pinned_val) = current else {
                 return Ok(false);
             };
-            let other_pinned: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM sticky_notes WHERE pinned = 1 AND id != ?1",
-                params![id],
-                |row| row.get(0),
-            )?;
+            let other_pinned: i64 = tx
+                .prepare_cached("SELECT COUNT(*) FROM sticky_notes WHERE pinned != 0 AND id != ?1")?
+                .query_row(params![id], |row| row.get(0))?;
             if pinned_val != 0 && other_pinned == 0 {
                 return Ok(false);
             }
-            tx.execute("UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0", [])?;
-            tx.execute(
-                "UPDATE sticky_notes SET pinned = 1 WHERE id = ?1",
-                params![id],
-            )?;
+            tx.prepare_cached("UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0")?
+                .execute([])?;
+            tx.prepare_cached("UPDATE sticky_notes SET pinned = 1 WHERE id = ?1")?
+                .execute(params![id])?;
             tx.commit()?;
             Ok(true)
         })
@@ -162,10 +155,9 @@ impl StickyNoteService {
     /// Unpins `id`, keeping it in the list.
     pub fn unpin(&self, id: &str) -> Result<bool, StickyNoteError> {
         self.db.with_conn(|conn| {
-            let changed = conn.execute(
-                "UPDATE sticky_notes SET pinned = 0 WHERE id = ?1 AND pinned != 0",
-                params![id],
-            )?;
+            let changed = conn
+                .prepare_cached("UPDATE sticky_notes SET pinned = 0 WHERE id = ?1 AND pinned != 0")?
+                .execute(params![id])?;
             Ok(changed > 0)
         })
     }
@@ -173,18 +165,27 @@ impl StickyNoteService {
     /// Unpins whichever note is currently pinned, keeping it in the list.
     pub fn unpin_active(&self) -> Result<bool, StickyNoteError> {
         self.db.with_conn(|conn| {
-            let changed =
-                conn.execute("UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0", [])?;
+            let changed = conn
+                .prepare_cached("UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0")?
+                .execute([])?;
             Ok(changed > 0)
         })
     }
 
     /// Deletes the note with `id` (automatically clearing notch display if pinned).
     pub fn delete(&self, id: &str) -> Result<bool, StickyNoteError> {
-        self.db.with_conn(|conn| {
-            let changed = conn.execute("DELETE FROM sticky_notes WHERE id = ?1", params![id])?;
-            Ok(changed > 0)
-        })
+        let deleted = self.db.with_conn(|conn| {
+            let changed = conn
+                .prepare_cached("DELETE FROM sticky_notes WHERE id = ?1")?
+                .execute(params![id])?;
+            Ok::<_, StickyNoteError>(changed > 0)
+        })?;
+        if deleted {
+            let _ = self
+                .db
+                .incremental_vacuum_if_fragmented(FREELIST_RECLAIM_THRESHOLD_PAGES);
+        }
+        Ok(deleted)
     }
 
     /// Deletes all sticky notes and returns how many rows were removed.
@@ -200,13 +201,13 @@ impl StickyNoteService {
     /// Returns `(row_count, logical_bytes)` estimated from the `sticky_notes` table.
     pub fn usage(&self) -> Result<(usize, u64), StickyNoteError> {
         self.db.with_conn(|conn| {
-            let (count, bytes): (i64, i64) = conn.query_row(
-                "SELECT COUNT(*),
-                        COALESCE(SUM(LENGTH(CAST(id AS BLOB)) + LENGTH(CAST(text AS BLOB)) + 24), 0)
-                 FROM sticky_notes",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let (count, bytes): (i64, i64) = conn
+                .prepare_cached(
+                    "SELECT COUNT(*),
+                            COALESCE(SUM(LENGTH(CAST(id AS BLOB)) + LENGTH(CAST(text AS BLOB)) + 24), 0)
+                     FROM sticky_notes",
+                )?
+                .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok((count.max(0) as usize, bytes.max(0) as u64))
         })
     }
@@ -214,17 +215,14 @@ impl StickyNoteService {
 
 fn normalize_duplicate_pins(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     let first_pinned: Option<String> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT id FROM sticky_notes WHERE pinned != 0 ORDER BY sort_order DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([], |row| row.get(0))
         .optional()?;
     if let Some(keep_id) = first_pinned {
-        conn.execute(
-            "UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0 AND id != ?1",
-            params![keep_id],
-        )?;
+        conn.prepare_cached("UPDATE sticky_notes SET pinned = 0 WHERE pinned != 0 AND id != ?1")?
+            .execute(params![keep_id])?;
     }
     Ok(())
 }
@@ -240,8 +238,5 @@ fn row_to_note(row: &Row<'_>) -> rusqlite::Result<StickyNote> {
 }
 
 fn current_unix_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(0)
+    common::current_time_ms().max(0) as u64
 }

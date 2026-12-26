@@ -318,6 +318,7 @@ pub(crate) fn spawn_clear_lyrics_cache(cx: &mut AsyncApp) {
                 if let Some(ctrl) = lyric_ctrl {
                     ctrl.clear();
                 }
+                bus.publish_event(StateEvent::LyricsCacheChanged);
                 bus.publish_event(StateEvent::SettingsToast {
                     is_error: false,
                     message: format!("已清理 {removed} 条歌词缓存"),

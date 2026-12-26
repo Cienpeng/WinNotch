@@ -232,3 +232,137 @@ fn set_limits_prunes_excess_items_and_image_bytes_immediately() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn set_limits_counts_text_only_pruning() {
+    let dir = make_temp_dir("text_limits");
+    let service = ClipboardService::open_in_memory_with_capacity(&dir, 10).expect("open store");
+
+    for idx in 0..5 {
+        service
+            .upsert(NewClipboardItem::Text {
+                text: format!("text-entry-{idx}"),
+                source_app: None,
+            })
+            .expect("upsert text");
+    }
+
+    let pruned = service.set_limits(2, 1024 * 1024).expect("shrink text cap");
+    assert_eq!(pruned, 3, "text-only eviction must report deleted row count");
+    assert_eq!(service.count().expect("count"), 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn atomic_png_write_recovers_corrupted_zero_byte_slot() {
+    let dir = make_temp_dir("corrupt_png");
+    let service = ClipboardService::open_in_memory(&dir).expect("open store");
+
+    let payload = vec![0x89, b'P', b'N', b'G', 10, 20, 30, 40];
+    let hash = crate::hash::hash_with_domain(b"img", &payload);
+    let poisoned_path = dir.join(format!("{hash}.png"));
+    fs::write(&poisoned_path, b"").expect("create 0-byte poisoned file");
+
+    let saved = service
+        .upsert(NewClipboardItem::Image {
+            png_bytes: payload.clone(),
+            width: 8,
+            height: 8,
+            source_app: None,
+        })
+        .expect("upsert recovers poisoned slot");
+    let saved_path = saved.image_path.expect("image path");
+    assert_eq!(fs::read(&saved_path).expect("read healed png"), payload);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn count_readonly_handles_special_uri_chars() {
+    let dir = make_temp_dir("uri#1%20test");
+    let db_path = dir.join("clipboard.db");
+    let images_dir = dir.join("images");
+    let service = ClipboardService::open(&db_path, &images_dir).expect("open disk store");
+    service
+        .upsert(NewClipboardItem::Text {
+            text: "hello uri".to_owned(),
+            source_app: None,
+        })
+        .expect("upsert");
+
+    assert_eq!(
+        ClipboardService::count_readonly(&db_path).expect("readonly count"),
+        1
+    );
+    drop(service);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrates_v2_schema_and_backfills_image_size_bytes() {
+    let dir = make_temp_dir("migrate_v2");
+    let db_path = dir.join("clipboard.db");
+    let images_dir = dir.join("images");
+    fs::create_dir_all(&images_dir).expect("create images dir");
+    let img1 = images_dir.join("legacy1.png");
+    let img2 = images_dir.join("legacy2.png");
+    fs::write(&img1, vec![7u8; 64]).expect("write legacy1");
+    fs::write(&img2, vec![8u8; 64]).expect("write legacy2");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open v2 db");
+        conn.execute_batch(
+            "CREATE TABLE clipboard_items (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind          TEXT NOT NULL,
+                text_content  TEXT,
+                image_path    TEXT,
+                image_width   INTEGER,
+                image_height  INTEGER,
+                color_rgba    INTEGER,
+                content_hash  TEXT NOT NULL UNIQUE,
+                source_app    TEXT,
+                pinned        INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE VIRTUAL TABLE clipboard_fts USING fts5(
+                text_content,
+                source_app,
+                content='clipboard_items',
+                content_rowid='id',
+                tokenize='trigram'
+            );
+            CREATE TRIGGER clipboard_items_ai AFTER INSERT ON clipboard_items BEGIN
+                INSERT INTO clipboard_fts(rowid, text_content, source_app)
+                VALUES (new.id, COALESCE(new.text_content, ''), COALESCE(new.source_app, ''));
+            END;
+            PRAGMA user_version = 2;",
+        )
+        .expect("create v2 schema");
+        conn.execute(
+            "INSERT INTO clipboard_items
+                (kind, image_path, image_width, image_height, content_hash, pinned, updated_at_ms)
+             VALUES ('image', ?1, 10, 10, 'hash1', 0, 1000),
+                    ('image', ?2, 10, 10, 'hash2', 0, 2000)",
+            rusqlite::params![
+                img1.to_string_lossy().as_ref(),
+                img2.to_string_lossy().as_ref(),
+            ],
+        )
+        .expect("seed v2 image rows");
+    }
+
+    let service = ClipboardService::open(&db_path, &images_dir).expect("migrate v2 to v3");
+    // Delete files on disk after migration to prove budget pruning uses backfilled DB column,
+    // not live fs::metadata syscalls inside the transaction.
+    fs::remove_file(&img1).expect("remove img1");
+    fs::remove_file(&img2).expect("remove img2");
+
+    let pruned = service.set_limits(10, 80).expect("prune by backfilled size");
+    assert_eq!(pruned, 1, "must prune oldest image using backfilled image_size_bytes");
+    assert_eq!(service.count().expect("remaining count"), 1);
+
+    drop(service);
+    let _ = fs::remove_dir_all(&dir);
+}
