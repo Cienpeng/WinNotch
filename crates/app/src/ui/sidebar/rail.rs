@@ -1,4 +1,4 @@
-use core_state::FeatureToggles;
+use core_state::{FeatureToggles, ShortcutsConfig, SidebarTab};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
@@ -7,12 +7,12 @@ use gpui_kit::{
     Styled as _, Window, div, px,
 };
 
-use super::tabs::SidebarTab;
 use crate::theme::SIDEBAR_RAIL_WIDTH;
 
-/// Renders the left vertical Activity Bar narrow rail (`文件黑洞 / 语义剪贴板` + bottom settings gear).
+/// Renders the left vertical Activity Bar narrow rail + bottom settings gear.
 pub(super) fn render_rail(
     features: &FeatureToggles,
+    shortcuts: &ShortcutsConfig,
     active_tab: SidebarTab,
     ui_scale: f32,
     on_select_tab: impl Fn(SidebarTab, &mut Window, &mut App) + Clone + 'static,
@@ -25,10 +25,17 @@ pub(super) fn render_rail(
             continue;
         }
         let is_active = tab == active_tab;
+        let shortcut_hint = shortcuts.display_opt(tab.shortcut_id());
         let cb = on_select_tab.clone();
-        top_icons = top_icons.child(rail_tab_button(tab, is_active, cx, move |window, cx| {
-            cb(tab, window, cx);
-        }));
+        top_icons = top_icons.child(rail_tab_button(
+            tab,
+            is_active,
+            shortcut_hint,
+            cx,
+            move |window, cx| {
+                cb(tab, window, cx);
+            },
+        ));
     }
 
     let settings_btn = div()
@@ -65,15 +72,20 @@ pub(super) fn render_rail(
 fn rail_tab_button(
     tab: SidebarTab,
     active: bool,
+    shortcut_hint: Option<String>,
     cx: &App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let (id, icon, tooltip_label) = match tab {
-        SidebarTab::Blackhole => ("sidebar-rail-blackhole", IconName::Inbox, "文件黑洞"),
-        SidebarTab::Clipboard => ("sidebar-rail-clipboard", IconName::Copy, "语义剪贴板"),
-        SidebarTab::StickyNote => ("sidebar-rail-sticky-note", IconName::StickyNote, "贴一贴"),
-        SidebarTab::FileLock => ("sidebar-rail-file-lock", IconName::FileLock, "锁死侦探"),
-        SidebarTab::StickerBoard => ("sidebar-rail-sticker-board", IconName::Images, "贴图板"),
+    let (id, icon) = match tab {
+        SidebarTab::Blackhole => ("sidebar-rail-blackhole", IconName::Inbox),
+        SidebarTab::Clipboard => ("sidebar-rail-clipboard", IconName::Copy),
+        SidebarTab::StickyNote => ("sidebar-rail-sticky-note", IconName::StickyNote),
+        SidebarTab::FileLock => ("sidebar-rail-file-lock", IconName::FileLock),
+        SidebarTab::StickerBoard => ("sidebar-rail-sticker-board", IconName::Images),
+    };
+    let tooltip_label = match shortcut_hint {
+        Some(hint) => format!("{} ({hint})", tab.label()),
+        None => tab.label().to_owned(),
     };
 
     let mut wrapper = div()

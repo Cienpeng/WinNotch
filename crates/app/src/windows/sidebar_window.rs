@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::anyhow;
+use core_state::SidebarTab;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _, Bounds, Entity, Result,
     Styled as _, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
@@ -20,6 +21,7 @@ const FALLBACK_DISPLAY_HEIGHT: f32 = 800.0;
 /// Opens the right-docked native Acrylic `sidebar_win` window, optionally hidden at startup.
 pub(crate) fn open_sidebar_window(
     show: bool,
+    initial_tab: Option<SidebarTab>,
     cx: &mut App,
 ) -> Task<Result<(AnyWindowHandle, Entity<SidebarView>)>> {
     let bounds = sidebar_window_bounds(cx);
@@ -43,7 +45,7 @@ pub(crate) fn open_sidebar_window(
         move |window, cx| {
             window.set_background_appearance(WindowBackgroundAppearance::Blurred);
             configure_sidebar_platform(window, cx);
-            let view = cx.new(|cx| SidebarView::new(window, cx));
+            let view = cx.new(|cx| SidebarView::new(initial_tab, window, cx));
             *built.borrow_mut() = Some(view.clone());
             cx.new(|cx| gpui_kit::base::Root::new(view, window, cx).bg(transparent_black()))
         }
@@ -91,6 +93,47 @@ pub(crate) fn hide_sidebar_window(hwnd: PlatformWindowHandle) {
 
 /// Shows and focuses `sidebar_win`, opening and docking it if not yet constructed.
 pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
+    show_sidebar_with_tab(None, cx).await;
+}
+
+/// Opens `sidebar_win` directly to `tab`, switches to `tab` if another tab is active,
+/// or hides `sidebar_win` when it is already open on `tab`.
+pub(crate) async fn toggle_sidebar_tab(tab: SidebarTab, cx: &mut AsyncApp) {
+    let should_close = cx.update(|app_cx| {
+        let runtime = app_cx.global::<AppRuntime>();
+        if !tab.is_enabled(runtime.state().config().features()) {
+            return None;
+        }
+        let is_open = runtime.state().is_sidebar_open();
+        let same_tab = runtime
+            .sidebar_window()
+            .is_some_and(|(_, view)| view.read(app_cx).active_tab() == tab);
+        Some(is_open && same_tab)
+    });
+
+    let Some(should_close) = should_close else {
+        return;
+    };
+
+    if should_close {
+        cx.update(|app_cx| {
+            app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+                runtime.set_sidebar_open_state(false);
+            });
+        });
+        hide_sidebar(cx);
+        return;
+    }
+
+    cx.update(|app_cx| {
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            runtime.set_sidebar_open_state(true);
+        });
+    });
+    show_sidebar_with_tab(Some(tab), cx).await;
+}
+
+async fn show_sidebar_with_tab(target_tab: Option<SidebarTab>, cx: &mut AsyncApp) {
     let existing = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
         (runtime.sidebar_window(), runtime.sidebar_platform_handle())
@@ -101,7 +144,11 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
                 cx.update(|app_cx| {
                     let _ = handle.update(app_cx, |_, window, cx| {
                         window.activate_window();
-                        view.read(cx).focus_handle().focus(window, cx);
+                        if let Some(tab) = target_tab {
+                            view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
+                        } else {
+                            view.read(cx).active_focus_handle(cx).focus(window, cx);
+                        }
                         window.bounds_changed(cx);
                     });
                 });
@@ -111,7 +158,11 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
             handle
                 .update(app_cx, |_, window, cx| {
                     window.activate_window();
-                    view.read(cx).focus_handle().focus(window, cx);
+                    if let Some(tab) = target_tab {
+                        view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
+                    } else {
+                        view.read(cx).active_focus_handle(cx).focus(window, cx);
+                    }
                 })
                 .is_ok()
         }) {
@@ -124,7 +175,7 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
         });
     }
 
-    let open_task = cx.update(|app_cx| open_sidebar_window(false, app_cx));
+    let open_task = cx.update(|app_cx| open_sidebar_window(false, target_tab, app_cx));
     match open_task.await {
         Ok((handle, view)) => {
             let (platform_handle, dark_mode) = cx.update(|app_cx| {
@@ -143,7 +194,7 @@ pub(crate) async fn show_sidebar(cx: &mut AsyncApp) {
             cx.update(|app_cx| {
                 let _ = handle.update(app_cx, |_, window, cx| {
                     window.activate_window();
-                    view.read(cx).focus_handle().focus(window, cx);
+                    view.read(cx).active_focus_handle(cx).focus(window, cx);
                     window.bounds_changed(cx);
                 });
             });

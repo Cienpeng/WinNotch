@@ -89,6 +89,74 @@ impl FeatureId {
     }
 }
 
+/// Navigation tabs exposed by `sidebar_win`, each backed by a toggleable feature module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SidebarTab {
+    #[default]
+    Blackhole,
+    Clipboard,
+    StickyNote,
+    FileLock,
+    StickerBoard,
+}
+
+impl SidebarTab {
+    /// All sidebar tabs in Activity Bar rail order.
+    pub const ALL: [Self; 5] = [
+        Self::Blackhole,
+        Self::Clipboard,
+        Self::StickyNote,
+        Self::FileLock,
+        Self::StickerBoard,
+    ];
+
+    /// Concise Chinese display title for sidebar headers and tooltips.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Blackhole => "文件黑洞",
+            Self::Clipboard => "语义剪贴板",
+            Self::StickyNote => "贴一贴",
+            Self::FileLock => "锁死侦探",
+            Self::StickerBoard => "贴图板",
+        }
+    }
+
+    /// Returns the backing [`FeatureId`] controlling whether this sidebar tab is enabled.
+    pub const fn feature_id(self) -> FeatureId {
+        match self {
+            Self::Blackhole => FeatureId::Blackhole,
+            Self::Clipboard => FeatureId::Clipboard,
+            Self::StickyNote => FeatureId::StickyNote,
+            Self::FileLock => FeatureId::FileLock,
+            Self::StickerBoard => FeatureId::StickerBoard,
+        }
+    }
+
+    /// Returns the global [`crate::ShortcutId`] that opens or toggles this sidebar tab.
+    pub const fn shortcut_id(self) -> crate::ShortcutId {
+        match self {
+            Self::Blackhole => crate::ShortcutId::SidebarBlackhole,
+            Self::Clipboard => crate::ShortcutId::SidebarClipboard,
+            Self::StickyNote => crate::ShortcutId::SidebarStickyNote,
+            Self::FileLock => crate::ShortcutId::SidebarFileLock,
+            Self::StickerBoard => crate::ShortcutId::SidebarStickerBoard,
+        }
+    }
+
+    /// Returns `true` when this tab's backing feature module is enabled.
+    pub const fn is_enabled(self, features: &FeatureToggles) -> bool {
+        features.is_enabled(self.feature_id())
+    }
+
+    /// Returns `self` when enabled, otherwise falls back to the first enabled sidebar tab.
+    pub fn resolve_available(self, features: &FeatureToggles) -> Option<Self> {
+        if self.is_enabled(features) {
+            return Some(self);
+        }
+        Self::ALL.into_iter().find(|tab| tab.is_enabled(features))
+    }
+}
+
 /// Feature module switches persisted under `[features]` in `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureToggles {

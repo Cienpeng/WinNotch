@@ -6,11 +6,7 @@ use super::{AppRuntime, CommandOutcome, ConfigSideEffects, log_if_switched_to_id
 
 /// Converts [`FeatureToggles`] into the active [`HotkeyBindings`] mask.
 pub(crate) const fn hotkey_bindings_for(features: &FeatureToggles) -> HotkeyBindings {
-    HotkeyBindings {
-        launcher: features.launcher(),
-        sidebar: features.has_any_sidebar_feature(),
-        pin_window: features.pin_window(),
-    }
+    HotkeyBindings::from_features(features)
 }
 
 impl AppRuntime {
@@ -294,6 +290,12 @@ impl AppRuntime {
                 let open = self.state.toggle_sidebar();
                 self.sync_sidebar_change(open);
                 CommandOutcome::SidebarVisibility(open)
+            }
+            AppCommand::ToggleSidebarTab(tab) => {
+                if !tab.is_enabled(self.state.config().features()) {
+                    return CommandOutcome::None;
+                }
+                CommandOutcome::ToggleSidebarTab(tab)
             }
             AppCommand::SuspendHotkeys => CommandOutcome::SuspendHotkeys,
             AppCommand::ResumeHotkeys => CommandOutcome::ResumeHotkeys,

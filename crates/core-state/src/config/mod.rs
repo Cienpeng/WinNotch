@@ -22,7 +22,7 @@ pub use agent::{
 pub use features::{
     CLIPBOARD_DEFAULT_IMAGE_CACHE_MB, CLIPBOARD_DEFAULT_ITEMS, CLIPBOARD_MAX_IMAGE_CACHE_MB,
     CLIPBOARD_MAX_ITEMS, CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, FeatureId,
-    FeatureToggles,
+    FeatureToggles, SidebarTab,
 };
 pub use general::{
     AvoidMode, GeneralConfig, IdleMode, UI_SCALE_DEFAULT_TENTHS, UI_SCALE_MAX_FACTOR,
@@ -31,8 +31,10 @@ pub use general::{
 pub use hover::{HoverAction, HoverConfig};
 pub use pet::{DEFAULT_PET_SKIN_ID, PetConfig};
 pub use shortcuts::{
-    DEFAULT_LAUNCHER_SHORTCUT, DEFAULT_PIN_SHORTCUT, DEFAULT_SIDEBAR_SHORTCUT, ParsedShortcut,
-    ShortcutId, ShortcutsConfig,
+    DEFAULT_LAUNCHER_SHORTCUT, DEFAULT_PIN_SHORTCUT, DEFAULT_SIDEBAR_BLACKHOLE_SHORTCUT,
+    DEFAULT_SIDEBAR_CLIPBOARD_SHORTCUT, DEFAULT_SIDEBAR_FILE_LOCK_SHORTCUT,
+    DEFAULT_SIDEBAR_SHORTCUT, DEFAULT_SIDEBAR_STICKER_BOARD_SHORTCUT,
+    DEFAULT_SIDEBAR_STICKY_NOTE_SHORTCUT, ParsedShortcut, ShortcutId, ShortcutsConfig,
 };
 
 /// Returns the per-user WinNotch configuration and data directory (`%LOCALAPPDATA%/WinNotch`).

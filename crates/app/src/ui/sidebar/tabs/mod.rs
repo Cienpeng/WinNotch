@@ -4,7 +4,7 @@ mod file_lock;
 mod sticker_board;
 mod sticky_note;
 
-use core_state::FeatureToggles;
+use core_state::SidebarTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
@@ -19,55 +19,6 @@ pub(super) use clipboard::ClipboardTabView;
 pub(super) use file_lock::FileLockTabView;
 pub(super) use sticker_board::{StickerBoardTabView, init_keybindings as init_sticker_board_keys};
 pub(super) use sticky_note::StickyNoteTabView;
-
-/// Navigation tabs exposed by `sidebar_win`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum SidebarTab {
-    #[default]
-    Blackhole,
-    Clipboard,
-    StickyNote,
-    FileLock,
-    StickerBoard,
-}
-
-impl SidebarTab {
-    pub(super) const ALL: [Self; 5] = [
-        Self::Blackhole,
-        Self::Clipboard,
-        Self::StickyNote,
-        Self::FileLock,
-        Self::StickerBoard,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Blackhole => "文件黑洞",
-            Self::Clipboard => "语义剪贴板",
-            Self::StickyNote => "贴一贴",
-            Self::FileLock => "锁死侦探",
-            Self::StickerBoard => "贴图板",
-        }
-    }
-
-    pub(super) const fn is_enabled(self, features: &FeatureToggles) -> bool {
-        match self {
-            Self::Blackhole => features.blackhole(),
-            Self::Clipboard => features.clipboard(),
-            Self::StickyNote => features.sticky_note(),
-            Self::FileLock => features.file_lock(),
-            Self::StickerBoard => features.sticker_board(),
-        }
-    }
-
-    /// Returns `self` when enabled, otherwise falls back to the first enabled sidebar tab.
-    pub(super) fn resolve_available(self, features: &FeatureToggles) -> Option<Self> {
-        if self.is_enabled(features) {
-            return Some(self);
-        }
-        Self::ALL.into_iter().find(|tab| tab.is_enabled(features))
-    }
-}
 
 /// Dispatches active tab content for `SidebarView`.
 pub(super) fn render_tab(

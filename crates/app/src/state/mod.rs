@@ -15,7 +15,9 @@ use std::time::Instant;
 use agent_status::{ActiveAgentView, AgentEvent};
 use blackhole::BlackholeService;
 use clipboard::ClipboardService;
-use core_state::{AppConfig, AppState, EventBus, NotchAvoidStage, ShortcutsConfig, StateEvent};
+use core_state::{
+    AppConfig, AppState, EventBus, NotchAvoidStage, ShortcutsConfig, SidebarTab, StateEvent,
+};
 use gpui_kit::{AnyWindowHandle, Entity, Global, Task};
 use launcher::LauncherService;
 use lyrics::LyricController;
@@ -70,6 +72,7 @@ pub(crate) enum CommandOutcome {
     TogglePinActiveWindow,
     UnpinAllWindows,
     SidebarVisibility(bool),
+    ToggleSidebarTab(SidebarTab),
     SuspendHotkeys,
     ResumeHotkeys,
     ApplyShortcuts {
@@ -251,6 +254,16 @@ impl AppRuntime {
     /// Returns a read-only reference to the current [`AppState`].
     pub(crate) fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// Updates sidebar open visibility in `AppState` and broadcasts `SidebarVisibilityChanged`.
+    pub(crate) fn set_sidebar_open_state(&mut self, open: bool) -> bool {
+        if !self.state.set_sidebar_open(open) {
+            return false;
+        }
+        self.event_bus
+            .publish_event(StateEvent::SidebarVisibilityChanged(open));
+        true
     }
 
     /// Returns a cloned handle to the shared [`EventBus`].

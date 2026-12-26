@@ -2,12 +2,13 @@ use std::sync::mpsc as std_mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use core_state::{ShortcutId, ShortcutsConfig};
+use core_state::{FeatureToggles, ShortcutId, ShortcutsConfig, SidebarTab};
 use tokio::sync::mpsc;
 
 use crate::WinPlatformError;
 pub use crate::hotkey_keys::HotkeySpec;
-use crate::hotkey_keys::resolve_all_specs;
+#[cfg(target_os = "windows")]
+use crate::hotkey_keys::{resolve_all_specs, resolve_startup_specs};
 
 #[cfg(target_os = "windows")]
 use crate::hotkey_keys::{
@@ -33,7 +34,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const LAUNCHER_HOTKEY_ID: i32 = 0x574E_0001;
 const SIDEBAR_HOTKEY_ID: i32 = 0x574E_0002;
 const PIN_HOTKEY_ID: i32 = 0x574E_0003;
-const HOTKEY_IDS: [i32; 3] = [LAUNCHER_HOTKEY_ID, SIDEBAR_HOTKEY_ID, PIN_HOTKEY_ID];
+const SIDEBAR_BLACKHOLE_HOTKEY_ID: i32 = 0x574E_0004;
+const SIDEBAR_CLIPBOARD_HOTKEY_ID: i32 = 0x574E_0005;
+const SIDEBAR_STICKY_NOTE_HOTKEY_ID: i32 = 0x574E_0006;
+const SIDEBAR_FILE_LOCK_HOTKEY_ID: i32 = 0x574E_0007;
+const SIDEBAR_STICKER_BOARD_HOTKEY_ID: i32 = 0x574E_0008;
+const HOTKEY_IDS: [i32; ShortcutId::COUNT] = [
+    LAUNCHER_HOTKEY_ID,
+    SIDEBAR_HOTKEY_ID,
+    PIN_HOTKEY_ID,
+    SIDEBAR_BLACKHOLE_HOTKEY_ID,
+    SIDEBAR_CLIPBOARD_HOTKEY_ID,
+    SIDEBAR_STICKY_NOTE_HOTKEY_ID,
+    SIDEBAR_FILE_LOCK_HOTKEY_ID,
+    SIDEBAR_STICKER_BOARD_HOTKEY_ID,
+];
 
 const APPLY_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -46,6 +61,7 @@ pub enum HotkeyEvent {
     ToggleLauncher,
     ToggleSidebar,
     TogglePinWindow,
+    ToggleSidebarTab(SidebarTab),
 }
 
 /// Enablement mask controlling which global hotkeys stay registered at runtime.
@@ -54,6 +70,11 @@ pub struct HotkeyBindings {
     pub launcher: bool,
     pub sidebar: bool,
     pub pin_window: bool,
+    pub sidebar_blackhole: bool,
+    pub sidebar_clipboard: bool,
+    pub sidebar_sticky_note: bool,
+    pub sidebar_file_lock: bool,
+    pub sidebar_sticker_board: bool,
 }
 
 impl Default for HotkeyBindings {
@@ -62,13 +83,41 @@ impl Default for HotkeyBindings {
             launcher: true,
             sidebar: true,
             pin_window: true,
+            sidebar_blackhole: true,
+            sidebar_clipboard: true,
+            sidebar_sticky_note: true,
+            sidebar_file_lock: true,
+            sidebar_sticker_board: true,
         }
     }
 }
 
 impl HotkeyBindings {
-    const fn to_array(self) -> [bool; 3] {
-        [self.launcher, self.sidebar, self.pin_window]
+    /// Derives the active global hotkey enablement mask from [`FeatureToggles`].
+    pub const fn from_features(features: &FeatureToggles) -> Self {
+        Self {
+            launcher: ShortcutId::Launcher.is_enabled_under(features),
+            sidebar: ShortcutId::Sidebar.is_enabled_under(features),
+            pin_window: ShortcutId::PinWindow.is_enabled_under(features),
+            sidebar_blackhole: ShortcutId::SidebarBlackhole.is_enabled_under(features),
+            sidebar_clipboard: ShortcutId::SidebarClipboard.is_enabled_under(features),
+            sidebar_sticky_note: ShortcutId::SidebarStickyNote.is_enabled_under(features),
+            sidebar_file_lock: ShortcutId::SidebarFileLock.is_enabled_under(features),
+            sidebar_sticker_board: ShortcutId::SidebarStickerBoard.is_enabled_under(features),
+        }
+    }
+
+    const fn to_array(self) -> [bool; ShortcutId::COUNT] {
+        [
+            self.launcher,
+            self.sidebar,
+            self.pin_window,
+            self.sidebar_blackhole,
+            self.sidebar_clipboard,
+            self.sidebar_sticky_note,
+            self.sidebar_file_lock,
+            self.sidebar_sticker_board,
+        ]
     }
 }
 
@@ -232,12 +281,8 @@ fn run_hotkey_thread(
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
     }
 
-    let mut current_specs = resolve_all_specs(&initial_shortcuts).unwrap_or([
-        HotkeySpec::alt_space(),
-        HotkeySpec::alt_backslash(),
-        HotkeySpec::win_ctrl_t(),
-    ]);
-    let mut registered = [false; 3];
+    let mut current_specs = resolve_startup_specs(&initial_shortcuts);
+    let mut registered = [false; ShortcutId::COUNT];
     let mut suspended = false;
 
     reconcile_all(&current_specs, current_bindings, &mut registered);
@@ -289,6 +334,21 @@ fn run_hotkey_thread(
                 PIN_HOTKEY_ID => {
                     let _ = event_tx.send(HotkeyEvent::TogglePinWindow);
                 }
+                SIDEBAR_BLACKHOLE_HOTKEY_ID => {
+                    let _ = event_tx.send(HotkeyEvent::ToggleSidebarTab(SidebarTab::Blackhole));
+                }
+                SIDEBAR_CLIPBOARD_HOTKEY_ID => {
+                    let _ = event_tx.send(HotkeyEvent::ToggleSidebarTab(SidebarTab::Clipboard));
+                }
+                SIDEBAR_STICKY_NOTE_HOTKEY_ID => {
+                    let _ = event_tx.send(HotkeyEvent::ToggleSidebarTab(SidebarTab::StickyNote));
+                }
+                SIDEBAR_FILE_LOCK_HOTKEY_ID => {
+                    let _ = event_tx.send(HotkeyEvent::ToggleSidebarTab(SidebarTab::FileLock));
+                }
+                SIDEBAR_STICKER_BOARD_HOTKEY_ID => {
+                    let _ = event_tx.send(HotkeyEvent::ToggleSidebarTab(SidebarTab::StickerBoard));
+                }
                 _ => {}
             },
             _ => {}
@@ -302,8 +362,8 @@ fn run_hotkey_thread(
 fn apply_all_with_rollback(
     shortcuts: &ShortcutsConfig,
     bindings: HotkeyBindings,
-    current_specs: &mut [HotkeySpec; 3],
-    registered: &mut [bool; 3],
+    current_specs: &mut [Option<HotkeySpec>; ShortcutId::COUNT],
+    registered: &mut [bool; ShortcutId::COUNT],
     suspended: &mut bool,
 ) -> Result<(), String> {
     let new_specs = resolve_all_specs(shortcuts)?;
@@ -311,17 +371,16 @@ fn apply_all_with_rollback(
     let want = bindings.to_array();
 
     unregister_all(registered);
-    for idx in 0..3 {
+    for idx in 0..ShortcutId::COUNT {
         if !want[idx] {
             continue;
         }
-        if register_one(
-            HOTKEY_IDS[idx],
-            new_specs[idx],
-            ShortcutId::ALL[idx].label(),
-        ) {
+        let Some(spec) = new_specs[idx] else {
+            continue;
+        };
+        if register_one(HOTKEY_IDS[idx], spec, ShortcutId::ALL[idx].label()) {
             registered[idx] = true;
-        } else {
+        } else if new_specs[idx] != old_specs[idx] {
             unregister_all(registered);
             *suspended = false;
             reconcile_all(&old_specs, bindings, registered);
@@ -339,15 +398,20 @@ fn apply_all_with_rollback(
 }
 
 #[cfg(target_os = "windows")]
-fn reconcile_all(specs: &[HotkeySpec; 3], bindings: HotkeyBindings, registered: &mut [bool; 3]) {
+fn reconcile_all(
+    specs: &[Option<HotkeySpec>; ShortcutId::COUNT],
+    bindings: HotkeyBindings,
+    registered: &mut [bool; ShortcutId::COUNT],
+) {
     let want = bindings.to_array();
-    for idx in 0..3 {
+    for idx in 0..ShortcutId::COUNT {
         let label = ShortcutId::ALL[idx].label();
-        if want[idx] && !registered[idx] {
-            if register_one(HOTKEY_IDS[idx], specs[idx], label) {
+        let active_spec = if want[idx] { specs[idx] } else { None };
+        if let Some(spec) = active_spec {
+            if !registered[idx] && register_one(HOTKEY_IDS[idx], spec, label) {
                 registered[idx] = true;
             }
-        } else if !want[idx] && registered[idx] {
+        } else if registered[idx] {
             let _ = unsafe { UnregisterHotKey(None, HOTKEY_IDS[idx]) };
             registered[idx] = false;
             tracing::debug!(hotkey = label, "[hotkey] unregistered");
@@ -356,8 +420,8 @@ fn reconcile_all(specs: &[HotkeySpec; 3], bindings: HotkeyBindings, registered: 
 }
 
 #[cfg(target_os = "windows")]
-fn unregister_all(registered: &mut [bool; 3]) {
-    for idx in 0..3 {
+fn unregister_all(registered: &mut [bool; ShortcutId::COUNT]) {
+    for idx in 0..ShortcutId::COUNT {
         if registered[idx] {
             let _ = unsafe { UnregisterHotKey(None, HOTKEY_IDS[idx]) };
             registered[idx] = false;

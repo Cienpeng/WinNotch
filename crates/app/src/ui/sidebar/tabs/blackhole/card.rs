@@ -42,15 +42,13 @@ pub(super) fn render_file_card(
     let copy_id = ("bh-copy", item_key);
     let reveal_id = ("bh-reveal", item_key);
 
-    let category = file.category();
     let title = file.display_name().to_owned();
     let has_tag = file.tag.is_some();
     let exists = file.exists;
     let is_editing = editing_tag_input.is_some();
     let subtitle = if exists {
         format!(
-            "{} · {} · {}",
-            category.label(),
+            "{} · {}",
             file.formatted_size(),
             file.formatted_added_time()
         )

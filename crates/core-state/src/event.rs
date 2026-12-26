@@ -11,7 +11,7 @@ pub type EventReceiver = broadcast::Receiver<StateEvent>;
 
 use crate::{
     AppConfig, AvoidMode, CoreStateError, FeatureId, HoverAction, IdleMode, NotchAvoidStage,
-    NotchState, ShortcutsConfig, UiScale,
+    NotchState, ShortcutsConfig, SidebarTab, UiScale,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 64;
@@ -104,6 +104,7 @@ pub enum AppCommand {
         message: String,
     },
     ToggleSidebar,
+    ToggleSidebarTab(SidebarTab),
     SetSidebarOpen(bool),
     SuspendHotkeys,
     ResumeHotkeys,

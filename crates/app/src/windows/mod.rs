@@ -305,6 +305,17 @@ fn spawn_hotkey_loop(mut rx: HotkeyReceiver, event_bus: EventBus, cx: &mut App) 
                         tracing::warn!(?err, "failed to dispatch hotkey TogglePinActiveWindow");
                     }
                 }
+                HotkeyEvent::ToggleSidebarTab(tab) => {
+                    let enabled = cx.update(|app_cx| {
+                        tab.is_enabled(app_cx.global::<AppRuntime>().state().config().features())
+                    });
+                    if !enabled {
+                        continue;
+                    }
+                    if let Err(err) = event_bus.send_command(AppCommand::ToggleSidebarTab(tab)) {
+                        tracing::warn!(?err, ?tab, "failed to dispatch hotkey ToggleSidebarTab");
+                    }
+                }
             }
         }
     })
@@ -413,6 +424,9 @@ fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                 }
                 CommandOutcome::SidebarVisibility(false) => {
                     sidebar_window::hide_sidebar(cx);
+                }
+                CommandOutcome::ToggleSidebarTab(tab) => {
+                    sidebar_window::toggle_sidebar_tab(tab, cx).await;
                 }
                 CommandOutcome::SuspendHotkeys => {
                     cx.update(|app_cx| app_cx.global::<AppRuntime>().suspend_hotkeys());

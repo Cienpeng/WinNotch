@@ -5,7 +5,7 @@ pub(crate) use tabs::{ToolbarButtonTone, render_toolbar_icon_button};
 
 use std::path::PathBuf;
 
-use core_state::{AppCommand, AppConfig, EventBus, EventRecvError, StateEvent};
+use core_state::{AppCommand, AppConfig, EventBus, EventRecvError, SidebarTab, StateEvent};
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, FontWeight,
@@ -15,8 +15,7 @@ use gpui_kit::{
 
 use crate::state::AppRuntime;
 use tabs::{
-    BlackholeTabView, ClipboardTabView, FileLockTabView, SidebarTab, StickerBoardTabView,
-    StickyNoteTabView,
+    BlackholeTabView, ClipboardTabView, FileLockTabView, StickerBoardTabView, StickyNoteTabView,
 };
 
 const SIDEBAR_KEY_CONTEXT: &str = "Sidebar";
@@ -50,12 +49,17 @@ pub(crate) struct SidebarView {
 
 impl SidebarView {
     /// Initializes `SidebarView` from `AppRuntime` and starts its `EventBus` listener task.
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        initial_tab: Option<SidebarTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (config, event_bus) = {
             let runtime = cx.global::<AppRuntime>();
             (runtime.state().config().clone(), runtime.event_bus())
         };
-        let active_tab = SidebarTab::default()
+        let active_tab = initial_tab
+            .unwrap_or_default()
             .resolve_available(config.features())
             .unwrap_or_default();
         let blackhole_tab = cx.new(|cx| BlackholeTabView::new(window, cx));
@@ -78,9 +82,34 @@ impl SidebarView {
         }
     }
 
-    /// Returns a cloned focus handle so callers can focus the sidebar without borrowing `cx`.
-    pub(crate) fn focus_handle(&self) -> FocusHandle {
-        self.focus_handle.clone()
+    /// Returns the currently displayed sidebar tab.
+    pub(crate) const fn active_tab(&self) -> SidebarTab {
+        self.active_tab
+    }
+
+    /// Returns a cloned focus handle for the active tab's preferred input target.
+    pub(crate) fn active_focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.active_tab == SidebarTab::StickerBoard {
+            self.sticker_board_tab.read(cx).focus_handle()
+        } else {
+            self.focus_handle.clone()
+        }
+    }
+
+    /// Switches to `tab` when its backing feature is enabled, updating window focus accordingly.
+    pub(crate) fn select_tab(
+        &mut self,
+        tab: SidebarTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !tab.is_enabled(self.config.features()) {
+            return;
+        }
+        self.active_tab = tab;
+        let handle = self.active_focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     /// Switches to the File Lock Detective tab, injects `paths`, and starts an async lock scan.
@@ -153,16 +182,12 @@ impl Render for SidebarView {
         let settings_bus = self.event_bus.clone();
         let rail = rail::render_rail(
             self.config.features(),
+            self.config.shortcuts(),
             self.active_tab,
             self.config.ui_scale_factor(),
             move |tab, window, app_cx| {
                 this_entity.update(app_cx, |view, cx| {
-                    view.active_tab = tab;
-                    if tab == SidebarTab::StickerBoard {
-                        let handle = view.sticker_board_tab.read(cx).focus_handle();
-                        window.focus(&handle, cx);
-                    }
-                    cx.notify();
+                    view.select_tab(tab, window, cx);
                 });
             },
             move |_| {

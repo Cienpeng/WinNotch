@@ -409,8 +409,8 @@ impl Render for TrayMenuView {
         let features = self.config.features();
         let launcher_enabled = features.launcher();
         let sidebar_enabled = features.has_any_sidebar_feature();
-        let launcher_shortcut = self.config.shortcuts().display(ShortcutId::Launcher);
-        let sidebar_shortcut = self.config.shortcuts().display(ShortcutId::Sidebar);
+        let launcher_shortcut = self.config.shortcuts().display_opt(ShortcutId::Launcher);
+        let sidebar_shortcut = self.config.shortcuts().display_opt(ShortcutId::Sidebar);
         let sidebar_label = if self.sidebar_open {
             "隐藏侧边栏"
         } else {
@@ -540,7 +540,7 @@ impl Render for TrayMenuView {
                 "tray-row-launcher",
                 IconName::Search,
                 "快捷搜索",
-                Some(launcher_shortcut),
+                launcher_shortcut,
                 launcher_enabled,
                 false,
                 cx.listener(|this, hovered: &bool, _, cx| {
@@ -559,7 +559,7 @@ impl Render for TrayMenuView {
                 "tray-row-sidebar",
                 sidebar_icon,
                 sidebar_label,
-                Some(sidebar_shortcut),
+                sidebar_shortcut,
                 sidebar_enabled,
                 false,
                 cx.listener(|this, hovered: &bool, _, cx| {

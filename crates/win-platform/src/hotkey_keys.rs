@@ -72,16 +72,28 @@ impl HotkeySpec {
     }
 }
 
-/// Converts all 3 configured shortcuts into validated [`HotkeySpec`] entries and checks duplicates.
-pub(super) fn resolve_all_specs(shortcuts: &ShortcutsConfig) -> Result<[HotkeySpec; 3], String> {
-    let launcher = HotkeySpec::from_parsed(&shortcuts.parsed(ShortcutId::Launcher))?;
-    let sidebar = HotkeySpec::from_parsed(&shortcuts.parsed(ShortcutId::Sidebar))?;
-    let pin = HotkeySpec::from_parsed(&shortcuts.parsed(ShortcutId::PinWindow))?;
+/// Converts all configured shortcuts into validated optional [`HotkeySpec`] entries and checks duplicates.
+pub(super) fn resolve_all_specs(
+    shortcuts: &ShortcutsConfig,
+) -> Result<[Option<HotkeySpec>; ShortcutId::COUNT], String> {
+    let mut specs = Vec::with_capacity(ShortcutId::COUNT);
+    for id in ShortcutId::ALL {
+        let spec = match shortcuts.parsed(id) {
+            Some(parsed) => Some(HotkeySpec::from_parsed(&parsed)?),
+            None => None,
+        };
+        specs.push(spec);
+    }
+    let specs: [Option<HotkeySpec>; ShortcutId::COUNT] = specs
+        .try_into()
+        .expect("ShortcutId::ALL length matches ShortcutId::COUNT");
 
-    let specs = [launcher, sidebar, pin];
-    for i in 0..specs.len() {
-        for j in (i + 1)..specs.len() {
-            if specs[i] == specs[j] {
+    for (i, spec_i) in specs.iter().enumerate() {
+        let Some(spec_i) = *spec_i else {
+            continue;
+        };
+        for (j, spec_j) in specs.iter().enumerate().skip(i + 1) {
+            if *spec_j == Some(spec_i) {
                 return Err(format!(
                     "「{}」与「{}」快捷键重复",
                     ShortcutId::ALL[i].label(),
@@ -91,6 +103,21 @@ pub(super) fn resolve_all_specs(shortcuts: &ShortcutsConfig) -> Result<[HotkeySp
         }
     }
     Ok(specs)
+}
+
+/// Resolves each shortcut independently for thread startup, preserving explicitly cleared slots
+/// (`None`) and falling back per-slot to factory defaults only when a non-empty value cannot map.
+pub(super) fn resolve_startup_specs(
+    shortcuts: &ShortcutsConfig,
+) -> [Option<HotkeySpec>; ShortcutId::COUNT] {
+    std::array::from_fn(|idx| {
+        let id = ShortcutId::ALL[idx];
+        let parsed = shortcuts.parsed(id)?;
+        Some(HotkeySpec::from_parsed(&parsed).unwrap_or_else(|_| {
+            HotkeySpec::from_shortcut_str(id.default_shortcut())
+                .expect("factory default shortcut must map to a valid Win32 VK")
+        }))
+    })
 }
 
 fn key_name_to_vk(key: &str) -> Option<u32> {
