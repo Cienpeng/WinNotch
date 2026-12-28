@@ -34,3 +34,11 @@ fn converts_qq_verbatim_lines_to_common_lrc() {
     assert_eq!(merged.lines[0].start_ms, 1_250);
     assert_eq!(merged.lines[0].original, "你好世界");
 }
+
+#[test]
+fn saturates_extreme_timestamps_without_overflow() {
+    let raw = "[999999999999999:99.999]Extreme timestamp line\n";
+    let entries = parse_lrc_entries(raw);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].1, "Extreme timestamp line");
+}

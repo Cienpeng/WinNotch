@@ -131,7 +131,7 @@ impl CachedMediaDisplay {
             TrackLyricsState::Ready {
                 fingerprint,
                 lyrics,
-            } if fingerprint == &track_fp
+            } if fingerprint == track_fp
                 && lyrics.duration_matches(expected_dur, MAX_DURATION_DIFF_MS) =>
             {
                 (
@@ -165,7 +165,7 @@ impl CachedMediaDisplay {
         self.display = from_live_snapshot(snapshot, live_lyrics, cover_image, now);
         self.is_empty = false;
         self.key = Some(MediaCacheKey {
-            track_fp,
+            track_fp: track_fp.to_owned(),
             lyrics_ptr,
             line_index,
             mock_active: false,
@@ -206,7 +206,7 @@ pub(super) fn from_live_snapshot(
         TrackLyricsState::Ready {
             fingerprint,
             lyrics,
-        } if fingerprint == &track_fp
+        } if fingerprint == track_fp
             && lyrics.duration_matches(expected_dur, MAX_DURATION_DIFF_MS) =>
         {
             let resolved_dur = if duration_ms > 0 {
@@ -294,14 +294,14 @@ impl LyricRenderDiagTracker {
         let fp = snapshot.track_fingerprint();
         let ready = matches!(live_lyrics, TrackLyricsState::Ready { .. });
         let changed =
-            self.last_fingerprint.as_deref() != Some(fp.as_str()) || (!self.last_ready && ready);
+            self.last_fingerprint.as_deref() != Some(fp) || (!self.last_ready && ready);
         let interval_due = self
             .last_logged_at
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
         if !changed && !(snapshot.status() == PlaybackStatus::Playing && interval_due) {
             return;
         }
-        self.last_fingerprint = Some(fp.clone());
+        self.last_fingerprint = Some(fp.to_owned());
         self.last_ready = ready;
         self.last_logged_at = Some(now);
 
@@ -313,7 +313,7 @@ impl LyricRenderDiagTracker {
                 fingerprint,
                 lyrics,
             } => {
-                let fp_match = fingerprint == &fp;
+                let fp_match = fingerprint == fp;
                 let dur_ok = lyrics.duration_matches(expected_dur, MAX_DURATION_DIFF_MS);
                 let l0 = lyrics
                     .lines

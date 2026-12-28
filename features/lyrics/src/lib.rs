@@ -12,7 +12,7 @@ pub use engine::LyricEngine;
 pub use error::LyricsError;
 pub use model::{LyricLine, SyncedLyrics, TrackQuery};
 pub use validate::{
-    LyricRejectReason, MAX_DURATION_DIFF_MS, MIN_VALID_LYRIC_LINES, is_latin_dominant_query,
-    is_likely_non_chinese_lyrics, sanitize_and_validate,
+    LyricRejectReason, MAX_DURATION_DIFF_MS, MIN_VALID_LYRIC_LINES, is_likely_non_chinese_lyrics,
+    sanitize_and_validate,
 };
 pub use worker::{LyricController, TrackLyricsState, start_lyric_service};

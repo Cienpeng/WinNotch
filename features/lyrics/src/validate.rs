@@ -118,53 +118,6 @@ pub fn sanitize_and_validate(
     Ok(())
 }
 
-/// Returns `true` when title & artist contain no CJK/Hangul/Kana scripts and >= 85% Latin letters.
-pub fn is_latin_dominant_query(query: &TrackQuery) -> bool {
-    let mut alpha_total = 0usize;
-    let mut latin_total = 0usize;
-
-    let artist = query.artist.trim();
-    let texts = [
-        query.title.trim(),
-        if artist == "未知艺术家" {
-            ""
-        } else {
-            artist
-        },
-    ];
-
-    for text in texts {
-        for ch in text.chars() {
-            if is_cjk_korean_japanese(ch) {
-                return false;
-            }
-            if ch.is_alphabetic() {
-                alpha_total += 1;
-                if ch.is_ascii_alphabetic()
-                    || matches!(ch, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
-                {
-                    latin_total += 1;
-                }
-            }
-        }
-    }
-
-    alpha_total > 0 && latin_total * 100 >= alpha_total * 85
-}
-
-fn is_cjk_korean_japanese(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{3040}'..='\u{30FF}'
-            | '\u{31F0}'..='\u{31FF}'
-            | '\u{AC00}'..='\u{D7AF}'
-            | '\u{1100}'..='\u{11FF}'
-            | '\u{3130}'..='\u{318F}'
-            | '\u{4E00}'..='\u{9FFF}'
-            | '\u{3400}'..='\u{4DBF}'
-    )
-}
-
 /// Returns `true` when the original lyric text is predominantly non-Chinese (English, Japanese,
 /// Korean, etc.) so untranslated hits can probe another domestic bilingual provider.
 pub fn is_likely_non_chinese_lyrics(lyrics: &SyncedLyrics) -> bool {

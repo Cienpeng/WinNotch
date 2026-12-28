@@ -22,6 +22,7 @@ pub(crate) use scoring::{PreparedQuery, build_search_keywords};
 
 pub(crate) const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const MAX_CANDIDATES_TO_TRY: usize = 3;
+pub(crate) const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/63.0.3239.132 Safari/537.36";
 
@@ -100,11 +101,24 @@ where
 {
     let mut seen = Vec::new();
     let mut attempts = 0usize;
+    let mut any_search_ok = false;
+    let mut last_err: Option<LyricsError> = None;
     for kw in build_search_keywords(query) {
         if attempts >= MAX_CANDIDATES_TO_TRY {
             break;
         }
-        for song in search_kw(kw).await? {
+        let songs = match search_kw(kw).await {
+            Ok(list) => {
+                any_search_ok = true;
+                list
+            }
+            Err(err) => {
+                tracing::debug!(provider = provider_tag, ?err, "[lyrics] keyword search failed, continuing fallback");
+                last_err = Some(err);
+                continue;
+            }
+        };
+        for song in songs {
             if attempts >= MAX_CANDIDATES_TO_TRY {
                 break;
             }
@@ -114,15 +128,52 @@ where
             }
             seen.push(key);
             attempts += 1;
-            if let Some(valid) = fetch_candidate(song).await? {
-                return Ok(Some(valid));
+            match fetch_candidate(song).await {
+                Ok(Some(valid)) => return Ok(Some(valid)),
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::debug!(provider = provider_tag, ?err, "[lyrics] candidate fetch failed, trying next");
+                    last_err = Some(err);
+                }
             }
         }
     }
     if attempts == 0 {
+        if !any_search_ok
+            && let Some(err) = last_err
+        {
+            return Err(err);
+        }
         tracing::debug!(title = %query.title.trim(), "[lyrics/{provider_tag}] no matching song found");
     }
     Ok(None)
+}
+
+pub(crate) async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, LyricsError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(LyricsError::ProviderFailed(format!(
+            "HTTP response body {len} bytes exceeds limit {max_bytes}"
+        )));
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes));
+    let mut out = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(provider_err)? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(LyricsError::ProviderFailed(format!(
+                "HTTP response body exceeds limit {max_bytes}"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 pub(crate) async fn send_json<T: DeserializeOwned>(
@@ -135,7 +186,8 @@ pub(crate) async fn send_json<T: DeserializeOwned>(
         tracing::debug!(%status, tag, "[lyrics] HTTP request failed");
         return Ok(None);
     }
-    let parsed = resp.json::<T>().await.map_err(provider_err)?;
+    let bytes = read_response_bytes_bounded(resp, MAX_HTTP_BODY_BYTES).await?;
+    let parsed = serde_json::from_slice::<T>(&bytes).map_err(provider_err)?;
     Ok(Some((status, parsed)))
 }
 

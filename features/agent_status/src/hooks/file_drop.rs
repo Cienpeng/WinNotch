@@ -198,7 +198,8 @@ pub(super) fn install_dropped_plugin_dir(
     Ok(())
 }
 
-/// Safely removes a multi-file plugin directory only when every expected file is owned by WinNotch.
+/// Safely removes only WinNotch-owned files inside a multi-file plugin directory, removing the
+/// directory itself only when empty so unrelated user files are never deleted.
 pub(super) fn remove_dropped_plugin_dir(
     plugin_dir: Option<&Path>,
     file_names: &[&str],
@@ -214,16 +215,28 @@ pub(super) fn remove_dropped_plugin_dir(
             plugin_dir.to_string_lossy().into_owned(),
         ));
     }
+    let mut owned_files = Vec::new();
     for name in file_names {
         let file_path = plugin_dir.join(name);
         match read_ownership(&file_path)? {
-            Some(OwnershipState::Owned { .. }) => {}
-            Some(OwnershipState::Unowned) | None => {
+            Some(OwnershipState::Owned { .. }) => owned_files.push(file_path),
+            None => {}
+            Some(OwnershipState::Unowned) => {
                 return Err(AgentStatusError::UnownedFileExists(
                     file_path.to_string_lossy().into_owned(),
                 ));
             }
         }
     }
-    std::fs::remove_dir_all(plugin_dir).map_err(|err| AgentStatusError::Io(err.to_string()))
+    for file_path in owned_files {
+        std::fs::remove_file(&file_path).map_err(|err| AgentStatusError::Io(err.to_string()))?;
+    }
+    let is_empty = std::fs::read_dir(plugin_dir)
+        .map_err(|err| AgentStatusError::Io(err.to_string()))?
+        .next()
+        .is_none();
+    if is_empty {
+        std::fs::remove_dir(plugin_dir).map_err(|err| AgentStatusError::Io(err.to_string()))?;
+    }
+    Ok(())
 }

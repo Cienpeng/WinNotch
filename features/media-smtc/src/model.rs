@@ -22,6 +22,7 @@ pub struct MediaSnapshot {
     title: String,
     artist: String,
     album: String,
+    track_fingerprint: Arc<str>,
     thumbnail_bytes: Option<Arc<[u8]>>,
     status: PlaybackStatus,
     duration_ms: u64,
@@ -45,7 +46,6 @@ impl PartialEq for MediaSnapshot {
             && self.duration_ms == other.duration_ms
             && self.position_ms == other.position_ms
             && self.playback_rate_x1000 == other.playback_rate_x1000
-            && self.timeline_anchor == other.timeline_anchor
             && thumbs_eq
     }
 }
@@ -57,11 +57,17 @@ impl MediaSnapshot {
         title: impl Into<String>,
         artist: impl Into<String>,
     ) -> Self {
+        let source_app_id = source_app_id.into();
+        let title = title.into();
+        let artist = artist.into();
+        let track_fingerprint =
+            Arc::from(thumbnail::track_fingerprint(&source_app_id, &title, &artist, ""));
         Self {
-            source_app_id: source_app_id.into(),
-            title: title.into(),
-            artist: artist.into(),
+            source_app_id,
+            title,
+            artist,
             album: String::new(),
+            track_fingerprint,
             thumbnail_bytes: None,
             status: PlaybackStatus::Paused,
             duration_ms: 0,
@@ -74,6 +80,12 @@ impl MediaSnapshot {
     /// Sets the album name.
     pub fn with_album(mut self, album: impl Into<String>) -> Self {
         self.album = album.into();
+        self.track_fingerprint = Arc::from(thumbnail::track_fingerprint(
+            &self.source_app_id,
+            &self.title,
+            &self.artist,
+            &self.album,
+        ));
         self
     }
 
@@ -199,9 +211,9 @@ impl MediaSnapshot {
         }
     }
 
-    /// Computes a stable track fingerprint for thumbnail deduplication.
-    pub fn track_fingerprint(&self) -> String {
-        thumbnail::track_fingerprint(&self.source_app_id, &self.title, &self.artist, &self.album)
+    /// Returns the cached stable track fingerprint for thumbnail and lyrics deduplication.
+    pub fn track_fingerprint(&self) -> &str {
+        &self.track_fingerprint
     }
 }
 

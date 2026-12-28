@@ -68,7 +68,7 @@ pub(crate) fn strip_title_suffixes(input: &str) -> String {
             base = head.trim();
         }
     }
-    let lower = base.to_lowercase();
+    let lower = base.to_ascii_lowercase();
     for feat in [" feat.", " feat ", " ft.", " ft "] {
         if let Some(idx) = lower.find(feat)
             && !base[..idx].trim().is_empty()

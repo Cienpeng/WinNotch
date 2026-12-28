@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -30,9 +32,16 @@ const MAX_MEMORY_STICKERS: usize = 32;
 /// Maximum total RAM budget for in-memory clipboard PNG screenshots (64 MiB).
 const MAX_MEMORY_STICKER_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone)]
+struct MemoryEntry {
+    order: i64,
+    content_hash: u64,
+    item: StickerItem,
+}
+
 #[derive(Debug, Default)]
 struct MemoryState {
-    items: Vec<(i64, StickerItem)>,
+    items: Vec<MemoryEntry>,
     total_bytes: usize,
     next_order: i64,
     next_seq: u64,
@@ -162,7 +171,12 @@ impl StickerBoardService {
 
         {
             let guard = self.lock_memory()?;
-            combined.extend(guard.items.iter().cloned());
+            combined.extend(
+                guard
+                    .items
+                    .iter()
+                    .map(|entry| (entry.order, entry.item.clone())),
+            );
         }
 
         combined.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -173,8 +187,8 @@ impl StickerBoardService {
     pub fn get(&self, id: &str) -> Result<Option<StickerItem>, StickerError> {
         {
             let guard = self.lock_memory()?;
-            if let Some((_, item)) = guard.items.iter().find(|(_, item)| item.id == id) {
-                return Ok(Some(item.clone()));
+            if let Some(entry) = guard.items.iter().find(|entry| entry.item.id == id) {
+                return Ok(Some(entry.item.clone()));
             }
         }
         self.db.with_conn(|conn| {
@@ -268,8 +282,9 @@ impl StickerBoardService {
 
     /// Adds a clipboard PNG screenshot strictly in memory (never written to SQLite or disk).
     ///
-    /// Evicts oldest in-memory screenshots when exceeding [`MAX_MEMORY_STICKERS`] or
-    /// [`MAX_MEMORY_STICKER_BYTES`].
+    /// Deduplicates identical PNG payloads by content hash + byte equality (bumping the existing
+    /// entry to the top without allocating a duplicate copy) and evicts the oldest in-memory
+    /// screenshots when exceeding [`MAX_MEMORY_STICKERS`] or [`MAX_MEMORY_STICKER_BYTES`].
     pub fn add_from_clipboard_png(
         &self,
         bytes: Vec<u8>,
@@ -283,9 +298,27 @@ impl StickerBoardService {
             ));
         }
         let (width, height) = read_png_dimensions(&bytes)?;
+        let content_hash = hash_bytes(&bytes);
         let now_ms = current_unix_millis();
         let added_bytes = bytes.len();
         let mut guard = self.lock_memory()?;
+
+        if let Some(pos) = guard.items.iter().position(|entry| {
+            entry.content_hash == content_hash
+                && matches!(
+                    &entry.item.source,
+                    StickerSource::MemoryPng(existing) if existing.as_slice() == bytes.as_slice()
+                )
+        }) {
+            let mut existing = guard.items.remove(pos);
+            let order = guard.next_order;
+            guard.next_order = guard.next_order.saturating_add(1);
+            existing.order = order;
+            let item = existing.item.clone();
+            guard.items.push(existing);
+            return Ok(Some(item));
+        }
+
         let order = guard.next_order;
         let seq = guard.next_seq;
         guard.next_order = guard.next_order.saturating_add(1);
@@ -297,14 +330,18 @@ impl StickerBoardService {
             height,
             created_at: now_ms / 1_000,
         };
-        guard.items.push((order, item.clone()));
+        guard.items.push(MemoryEntry {
+            order,
+            content_hash,
+            item: item.clone(),
+        });
         guard.total_bytes = guard.total_bytes.saturating_add(added_bytes);
         while guard.items.len() > 1
             && (guard.items.len() > MAX_MEMORY_STICKERS
                 || guard.total_bytes > MAX_MEMORY_STICKER_BYTES)
         {
-            let (_, evicted) = guard.items.remove(0);
-            if let StickerSource::MemoryPng(data) = evicted.source {
+            let evicted = guard.items.remove(0);
+            if let StickerSource::MemoryPng(data) = evicted.item.source {
                 guard.total_bytes = guard.total_bytes.saturating_sub(data.len());
             }
         }
@@ -315,9 +352,9 @@ impl StickerBoardService {
     pub fn delete(&self, id: &str) -> Result<bool, StickerError> {
         {
             let mut guard = self.lock_memory()?;
-            if let Some(idx) = guard.items.iter().position(|(_, item)| item.id == id) {
-                let (_, removed) = guard.items.remove(idx);
-                if let StickerSource::MemoryPng(data) = removed.source {
+            if let Some(idx) = guard.items.iter().position(|entry| entry.item.id == id) {
+                let removed = guard.items.remove(idx);
+                if let StickerSource::MemoryPng(data) = removed.item.source {
                     guard.total_bytes = guard.total_bytes.saturating_sub(data.len());
                 }
                 return Ok(true);
@@ -378,7 +415,7 @@ impl StickerBoardService {
             let bytes: u64 = guard
                 .items
                 .iter()
-                .map(|(_, item)| match &item.source {
+                .map(|entry| match &entry.item.source {
                     StickerSource::MemoryPng(data) => data.len() as u64,
                     StickerSource::FilePath(_) => 0,
                 })
@@ -423,4 +460,10 @@ fn normalize_path(path: &Path) -> PathBuf {
 
 fn current_unix_millis() -> u64 {
     common::current_time_ms().max(0) as u64
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }

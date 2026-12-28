@@ -7,7 +7,7 @@ use crate::apps::{match_apps_with_matcher, scan_start_menu_apps};
 use crate::calc::evaluate_expression;
 use crate::error::LauncherError;
 use crate::model::{AppEntry, CalcResult, SearchResult, SearchTab};
-use crate::system::match_system_commands;
+use crate::system::match_system_commands_with_matcher;
 
 /// Thread-safe launcher service owning the cached Start Menu application index and reusable matcher.
 #[derive(Clone)]
@@ -64,9 +64,12 @@ impl LauncherService {
         match_apps_with_matcher(&guard, query, limit, &mut matcher)
     }
 
-    /// Fuzzy-matches built-in system commands up to `limit` items.
+    /// Fuzzy-matches built-in system commands up to `limit` items reusing the internal `Matcher`.
     pub fn search_system(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        match_system_commands(query, limit)
+        let Ok(mut matcher) = self.matcher.lock() else {
+            return Vec::new();
+        };
+        match_system_commands_with_matcher(query, limit, &mut matcher)
     }
 
     /// Aggregates multi-source buckets under the active [`SearchTab`] quotas.

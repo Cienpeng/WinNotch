@@ -49,3 +49,27 @@ fn custom_qq_triple_des_and_zlib_roundtrip_and_xml_extract_work() {
         Some("[00:10.00]It's fine's")
     );
 }
+
+#[test]
+fn rejects_oversized_qrc_zlib_bomb() {
+    // 3 MiB of zeroes compresses tiny under zlib, exercising the inflated output cap.
+    let bomb = vec![b'A'; 3 * 1024 * 1024];
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&bomb).expect("zlib write");
+    let mut compressed = encoder.finish().expect("zlib finish");
+    let pad = (8 - (compressed.len() % 8)) % 8;
+    compressed.resize(compressed.len() + pad, 0);
+
+    let mut enc_sched = [[[0u8; 6]; 16]; 3];
+    triple_des_key_setup(QQ_KEY, &mut enc_sched, MODE_ENCRYPT);
+    let mut hex = String::with_capacity(compressed.len() * 2);
+    for chunk in compressed.as_chunks::<8>().0 {
+        let mut out = [0u8; 8];
+        triple_des_crypt(chunk, &mut out, &enc_sched);
+        for b in out {
+            hex.push_str(&format!("{b:02X}"));
+        }
+    }
+
+    assert!(decrypt_qrc_hex(&hex).is_err());
+}

@@ -43,3 +43,33 @@ fn rejects_plain_numbers_and_invalid_expressions() {
     assert_eq!(eval("hello"), None);
     assert_eq!(eval(""), None);
 }
+
+#[test]
+fn handles_thousands_separators_and_rejects_misplaced_commas() {
+    assert_eq!(eval("1,000 + 2").as_deref(), Some("1002"));
+    assert_eq!(eval("1,234.5 + 0.5").as_deref(), Some("1235"));
+    assert_eq!(eval("1_000_000 / 2").as_deref(), Some("500000"));
+    assert_eq!(eval("0xFF_FF + 1").as_deref(), Some("65536"));
+
+    assert_eq!(eval("1 + , 2"), None);
+    assert_eq!(eval(",100 + 1"), None);
+    assert_eq!(eval("100, + 1"), None);
+    assert_eq!(eval("1,,000 + 1"), None);
+    assert_eq!(eval("1.2,3 + 1"), None);
+    assert_eq!(eval("1 + _ 2"), None);
+}
+
+#[test]
+fn guards_against_deep_recursion_and_oversized_inputs() {
+    let deep_parens = format!("{}1+1{}", "(".repeat(100), ")".repeat(100));
+    assert_eq!(eval(&deep_parens), None);
+
+    let deep_powers = format!("{}1", "2^".repeat(100));
+    assert_eq!(eval(&deep_powers), None);
+
+    let long_unary = format!("{}1 + 2", "-".repeat(200));
+    assert_eq!(eval(&long_unary).as_deref(), Some("3"));
+
+    let oversized = format!("1{}", "+1".repeat(300));
+    assert_eq!(eval(&oversized), None);
+}

@@ -14,7 +14,7 @@ fn live_snapshot_applies_graceful_fallbacks_for_empty_fields() {
 #[test]
 fn live_snapshot_switches_to_bilingual_or_single_line_and_rejects_mismatch() {
     let snap = MediaSnapshot::new("QQMusic.exe", "밤편지", "IU").with_duration_ms(180_000);
-    let fp = snap.track_fingerprint();
+    let fp = snap.track_fingerprint().to_owned();
     let lyrics = Arc::new(
         lyrics::SyncedLyrics::new(vec![
             lyrics::LyricLine::new(0, "이 밤").with_translation("今夜"),
@@ -46,7 +46,7 @@ fn live_snapshot_switches_to_bilingual_or_single_line_and_rejects_mismatch() {
 fn invalidate_then_disable_or_no_session_clears_cached_display() {
     let now = Instant::now();
     let snap = MediaSnapshot::new("QQMusic.exe", "夜曲", "周杰伦").with_duration_ms(180_000);
-    let fp = snap.track_fingerprint();
+    let fp = snap.track_fingerprint().to_owned();
     let lyrics = Arc::new(
         lyrics::SyncedLyrics::new(vec![lyrics::LyricLine::new(0, "一群嗜血的蚂蚁")])
             .with_track_duration_ms(Some(180_000)),

@@ -40,198 +40,39 @@ pub(crate) fn spawn_worker(
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use tokio::sync::{mpsc, watch};
     use tokio::task::LocalSet;
-    use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::{
-        GlobalSystemMediaTransportControlsSession as SmtcSession,
         GlobalSystemMediaTransportControlsSessionManager as SmtcManager,
         GlobalSystemMediaTransportControlsSessionMediaProperties as SmtcMediaProperties,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as SmtcPlaybackStatus,
     };
-    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        SendInput, VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
-    };
 
     use super::{WorkerCommand, std_mpsc};
+    use crate::com_guards::{BoundSession, ComMtaGuard, ManagerGuard, WorkerEvent};
     use crate::session_picker::{self, SessionCandidate};
     use crate::thumbnail::{self, ThumbnailCache};
     use crate::timeline::{
         adjust_baseline_for_filetime, current_windows_filetime_100ns, sanitize_playback_rate,
         ticks_100ns_to_ms,
     };
+    use crate::transport::dispatch_transport_command;
     use crate::{
         MediaSessionState, MediaSmtcError, MediaSnapshot, PlaybackStatus, SessionFilterConfig,
     };
 
     const WORKER_THREAD_NAME: &str = "winnotch-smtc";
-
-    #[derive(Debug, Clone, Copy)]
-    enum WorkerEvent {
-        Sessions,
-        CurrentSession,
-        MediaProperties(u64),
-        PlaybackInfo(u64),
-        TimelineProperties(u64),
-    }
+    const SMTC_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+    const SMTC_IPC_TIMEOUT: Duration = Duration::from_secs(3);
+    const THUMBNAIL_TASK_TIMEOUT: Duration = Duration::from_secs(6);
+    const PLAYING_SEEK_PUBLISH_THRESHOLD_MS: u64 = 500;
 
     struct ThumbResult {
         generation: u64,
         fingerprint: String,
         bytes: Option<Arc<[u8]>>,
-    }
-
-    struct ComMtaGuard {
-        should_uninitialize: bool,
-    }
-
-    impl ComMtaGuard {
-        fn init() -> Result<Self, MediaSmtcError> {
-            // SAFETY: Initializes COM in multithreaded apartment mode on this dedicated worker thread.
-            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            if hr == S_OK || hr == S_FALSE {
-                Ok(Self {
-                    should_uninitialize: true,
-                })
-            } else if hr == RPC_E_CHANGED_MODE {
-                Ok(Self {
-                    should_uninitialize: false,
-                })
-            } else {
-                Err(MediaSmtcError::ComInitFailed(format!(
-                    "CoInitializeEx(COINIT_MULTITHREADED) returned {hr:?}"
-                )))
-            }
-        }
-    }
-
-    impl Drop for ComMtaGuard {
-        fn drop(&mut self) {
-            if self.should_uninitialize {
-                // SAFETY: Balanced with CoInitializeEx on the same thread after all WinRT objects drop.
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
-
-    struct ManagerGuard {
-        manager: SmtcManager,
-        sessions_token: Option<i64>,
-        current_token: Option<i64>,
-    }
-
-    impl ManagerGuard {
-        fn subscribe(
-            manager: SmtcManager,
-            event_tx: &mpsc::UnboundedSender<WorkerEvent>,
-        ) -> Result<Self, MediaSmtcError> {
-            let tx_sessions = event_tx.clone();
-            let sessions_token =
-                manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx_sessions.send(WorkerEvent::Sessions);
-                    Ok(())
-                }))?;
-
-            let tx_current = event_tx.clone();
-            let current_token =
-                manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx_current.send(WorkerEvent::CurrentSession);
-                    Ok(())
-                }))?;
-
-            Ok(Self {
-                manager,
-                sessions_token: Some(sessions_token),
-                current_token: Some(current_token),
-            })
-        }
-    }
-
-    impl Drop for ManagerGuard {
-        fn drop(&mut self) {
-            if let Some(tok) = self.sessions_token.take() {
-                let _ = self.manager.RemoveSessionsChanged(tok);
-            }
-            if let Some(tok) = self.current_token.take() {
-                let _ = self.manager.RemoveCurrentSessionChanged(tok);
-            }
-        }
-    }
-
-    struct BoundSession {
-        generation: u64,
-        source_app_id: String,
-        session: SmtcSession,
-        media_token: Option<i64>,
-        playback_token: Option<i64>,
-        timeline_token: Option<i64>,
-    }
-
-    impl BoundSession {
-        fn bind(
-            generation: u64,
-            source_app_id: String,
-            session: SmtcSession,
-            event_tx: &mpsc::UnboundedSender<WorkerEvent>,
-        ) -> Result<Self, MediaSmtcError> {
-            let mut bound = Self {
-                generation,
-                source_app_id,
-                session,
-                media_token: None,
-                playback_token: None,
-                timeline_token: None,
-            };
-
-            let tx_media = event_tx.clone();
-            bound.media_token = Some(bound.session.MediaPropertiesChanged(
-                &TypedEventHandler::new(move |_, _| {
-                    let _ = tx_media.send(WorkerEvent::MediaProperties(generation));
-                    Ok(())
-                }),
-            )?);
-
-            let tx_playback = event_tx.clone();
-            bound.playback_token = Some(bound.session.PlaybackInfoChanged(
-                &TypedEventHandler::new(move |_, _| {
-                    let _ = tx_playback.send(WorkerEvent::PlaybackInfo(generation));
-                    Ok(())
-                }),
-            )?);
-
-            let tx_timeline = event_tx.clone();
-            bound.timeline_token = Some(bound.session.TimelinePropertiesChanged(
-                &TypedEventHandler::new(move |_, _| {
-                    let _ = tx_timeline.send(WorkerEvent::TimelineProperties(generation));
-                    Ok(())
-                }),
-            )?);
-
-            Ok(bound)
-        }
-
-        fn unbind(&mut self) {
-            if let Some(tok) = self.media_token.take() {
-                let _ = self.session.RemoveMediaPropertiesChanged(tok);
-            }
-            if let Some(tok) = self.playback_token.take() {
-                let _ = self.session.RemovePlaybackInfoChanged(tok);
-            }
-            if let Some(tok) = self.timeline_token.take() {
-                let _ = self.session.RemoveTimelinePropertiesChanged(tok);
-            }
-        }
-    }
-
-    impl Drop for BoundSession {
-        fn drop(&mut self) {
-            self.unbind();
-        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +118,7 @@ mod win_impl {
                 None => MediaSessionState::NoSession,
             };
             self.state_tx.send_if_modified(|cur| {
-                if *cur == next {
+                if !should_publish_change(cur, &next) {
                     false
                 } else {
                     *cur = next;
@@ -387,7 +228,11 @@ mod win_impl {
                     ReselectOutcome::Switched
                 }
                 Err(err) => {
-                    tracing::warn!(?err, source_app_id = %picked_app_id, "failed to subscribe SMTC session events");
+                    tracing::warn!(
+                        ?err,
+                        source_app_id = %picked_app_id,
+                        "failed to subscribe SMTC session events"
+                    );
                     self.clear_bound_session("failed to subscribe SMTC session events");
                     ReselectOutcome::Cleared
                 }
@@ -395,39 +240,52 @@ mod win_impl {
         }
 
         async fn refresh_all_for_bound(&mut self, manager: &SmtcManager) {
-            self.refresh_media_properties().await;
+            let _ = self.refresh_media_properties(false).await;
             if !self.refresh_playback_and_timeline() {
                 let _ = Box::pin(self.reselect_and_sync(manager)).await;
             }
         }
 
-        async fn refresh_media_properties(&mut self) {
+        /// Fetches updated media properties with a bounded IPC timeout.
+        ///
+        /// Returns `true` when the active track changed so callers immediately re-read timeline
+        /// properties (avoiding a `TimelinePropertiesChanged`-before-`MediaPropertiesChanged`
+        /// race that would otherwise leave `duration_ms = 0`).
+        async fn refresh_media_properties(&mut self, publish_if_same_track: bool) -> bool {
             let Some((gen_id, source_app_id, session)) = self
                 .bound
                 .as_ref()
                 .map(|b| (b.generation, b.source_app_id.clone(), b.session.clone()))
             else {
-                return;
+                return false;
             };
 
             let props_op = match session.TryGetMediaPropertiesAsync() {
                 Ok(op) => op,
                 Err(err) => {
                     tracing::debug!(?err, "TryGetMediaPropertiesAsync call failed");
-                    return;
+                    return false;
                 }
             };
-            let props: SmtcMediaProperties = match props_op.await {
-                Ok(p) => p,
-                Err(err) => {
-                    tracing::debug!(?err, "TryGetMediaPropertiesAsync await failed");
-                    return;
-                }
-            };
+            let props: SmtcMediaProperties =
+                match tokio::time::timeout(SMTC_IPC_TIMEOUT, props_op).await {
+                    Ok(Ok(p)) => p,
+                    Ok(Err(err)) => {
+                        tracing::debug!(?err, "TryGetMediaPropertiesAsync await failed");
+                        return false;
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            source_app_id = %source_app_id,
+                            "[smtc-worker] TryGetMediaPropertiesAsync timed out"
+                        );
+                        return false;
+                    }
+                };
 
             // Discard result if session switched while awaiting media properties.
             if self.bound.as_ref().is_none_or(|b| b.generation != gen_id) {
-                return;
+                return false;
             }
 
             let title = props
@@ -454,7 +312,7 @@ mod win_impl {
                 )
             {
                 // Preserve previous metadata during transient track-change empty frames.
-                return;
+                return false;
             }
 
             let fp = thumbnail::track_fingerprint(&source_app_id, &title, &artist, &album);
@@ -468,10 +326,19 @@ mod win_impl {
                 let tx = self.thumb_tx.clone();
                 let fp_clone = fp.clone();
                 tokio::task::spawn_local(async move {
-                    let bytes = match thumbnail::read_thumbnail_async(reference).await {
-                        Ok(data) => data,
-                        Err(err) => {
+                    let bytes = match tokio::time::timeout(
+                        THUMBNAIL_TASK_TIMEOUT,
+                        thumbnail::read_thumbnail_async(reference),
+                    )
+                    .await
+                    {
+                        Ok(Ok(data)) => data,
+                        Ok(Err(err)) => {
                             tracing::debug!(?err, "failed to read SMTC thumbnail stream");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!("[smtc-worker] SMTC thumbnail read timed out");
                             None
                         }
                     };
@@ -483,7 +350,7 @@ mod win_impl {
                 });
             }
 
-            let next = match self.current_snapshot.take() {
+            let (next, track_changed) = match self.current_snapshot.take() {
                 Some(prev) => {
                     let same_track = prev.track_fingerprint() == fp;
                     let (dur_ms, pos_ms, anchor) = if same_track {
@@ -495,22 +362,29 @@ mod win_impl {
                     } else {
                         (0, 0, Instant::now())
                     };
-                    MediaSnapshot::new(source_app_id, title, artist)
+                    let snap = MediaSnapshot::new(source_app_id, title, artist)
                         .with_album(album)
                         .with_optional_thumbnail_bytes(cached_thumb)
                         .with_status(prev.status())
                         .with_duration_ms(dur_ms)
                         .with_position_ms(pos_ms)
                         .with_playback_rate(prev.playback_rate())
-                        .with_timeline_anchor(anchor)
+                        .with_timeline_anchor(anchor);
+                    (snap, !same_track)
                 }
-                None => MediaSnapshot::new(source_app_id, title, artist)
-                    .with_album(album)
-                    .with_optional_thumbnail_bytes(cached_thumb)
-                    .with_timeline_anchor(Instant::now()),
+                None => (
+                    MediaSnapshot::new(source_app_id, title, artist)
+                        .with_album(album)
+                        .with_optional_thumbnail_bytes(cached_thumb)
+                        .with_timeline_anchor(Instant::now()),
+                    true,
+                ),
             };
             self.current_snapshot = Some(next);
-            self.publish_current();
+            if !track_changed && publish_if_same_track {
+                self.publish_current();
+            }
+            track_changed
         }
 
         /// Refreshes playback status and timeline properties for the currently bound session.
@@ -659,13 +533,29 @@ mod win_impl {
             if has_bytes
                 && let Some(bytes) = self
                     .thumb_cache
-                    .current_bytes_for(&current.track_fingerprint())
+                    .current_bytes_for(current.track_fingerprint())
                 && let Some(snap) = self.current_snapshot.take()
             {
                 self.current_snapshot = Some(snap.with_thumbnail_bytes(bytes));
                 self.publish_current();
             }
         }
+    }
+
+    fn should_publish_change(cur: &MediaSessionState, next: &MediaSessionState) -> bool {
+        if cur != next {
+            return true;
+        }
+        if let (MediaSessionState::Active(old), MediaSessionState::Active(new)) = (cur, next)
+            && new.status() == PlaybackStatus::Playing
+            && let Some(new_anchor) = new.timeline_anchor()
+        {
+            return old
+                .current_position_ms(new_anchor)
+                .abs_diff(new.position_ms())
+                >= PLAYING_SEEK_PUBLISH_THRESHOLD_MS;
+        }
+        false
     }
 
     /// Maps WinRT playback status without ever converting `Paused`/`Stopped`/`Changing` into `NoSession`.
@@ -688,156 +578,6 @@ mod win_impl {
         }
     }
 
-    fn send_media_key_fallback(vk: VIRTUAL_KEY) -> bool {
-        let down = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_EXTENDEDKEY,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let up = INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-        let inputs = [down, up];
-        // SAFETY: `inputs` is a valid stack slice of two initialized Win32 keyboard INPUT structs.
-        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        sent == inputs.len() as u32
-    }
-
-    async fn eval_smtc_op<F>(app: &str, method: &str, op_res: windows::core::Result<F>) -> bool
-    where
-        F: std::future::IntoFuture<Output = windows::core::Result<bool>>,
-    {
-        match op_res {
-            Ok(op) => match op.await {
-                Ok(true) => {
-                    tracing::debug!(app = %app, method, "[smtc-worker] SMTC command succeeded");
-                    true
-                }
-                Ok(false) => {
-                    tracing::warn!(
-                        app = %app,
-                        method,
-                        "[smtc-worker] SMTC command returned false"
-                    );
-                    false
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        app = %app,
-                        method,
-                        ?err,
-                        "[smtc-worker] SMTC command await failed"
-                    );
-                    false
-                }
-            },
-            Err(err) => {
-                tracing::warn!(
-                    app = %app,
-                    method,
-                    ?err,
-                    "[smtc-worker] SMTC command call failed"
-                );
-                false
-            }
-        }
-    }
-
-    fn dispatch_transport_command(
-        session: SmtcSession,
-        source_app_id: String,
-        current_status: Option<PlaybackStatus>,
-        cmd: WorkerCommand,
-    ) {
-        tokio::task::spawn_local(async move {
-            match cmd {
-                WorkerCommand::PlayPause => {
-                    let primary_ok = if current_status == Some(PlaybackStatus::Playing) {
-                        eval_smtc_op(&source_app_id, "TryPauseAsync", session.TryPauseAsync()).await
-                    } else {
-                        eval_smtc_op(&source_app_id, "TryPlayAsync", session.TryPlayAsync()).await
-                    };
-                    if primary_ok {
-                        return;
-                    }
-                    let toggle_ok = eval_smtc_op(
-                        &source_app_id,
-                        "TryTogglePlayPauseAsync",
-                        session.TryTogglePlayPauseAsync(),
-                    )
-                    .await;
-                    if !toggle_ok {
-                        let fallback_ok = send_media_key_fallback(VK_MEDIA_PLAY_PAUSE);
-                        tracing::debug!(
-                            app = %source_app_id,
-                            action = "PlayPause",
-                            fallback_vk = "VK_MEDIA_PLAY_PAUSE",
-                            fallback_ok,
-                            "[smtc-worker] dispatched system media key fallback"
-                        );
-                    }
-                }
-                WorkerCommand::Next => {
-                    if eval_smtc_op(
-                        &source_app_id,
-                        "TrySkipNextAsync",
-                        session.TrySkipNextAsync(),
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    let fallback_ok = send_media_key_fallback(VK_MEDIA_NEXT_TRACK);
-                    tracing::debug!(
-                        app = %source_app_id,
-                        action = "Next",
-                        fallback_vk = "VK_MEDIA_NEXT_TRACK",
-                        fallback_ok,
-                        "[smtc-worker] dispatched system media key fallback"
-                    );
-                }
-                WorkerCommand::Previous => {
-                    if eval_smtc_op(
-                        &source_app_id,
-                        "TrySkipPreviousAsync",
-                        session.TrySkipPreviousAsync(),
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    let fallback_ok = send_media_key_fallback(VK_MEDIA_PREV_TRACK);
-                    tracing::debug!(
-                        app = %source_app_id,
-                        action = "Previous",
-                        fallback_vk = "VK_MEDIA_PREV_TRACK",
-                        fallback_ok,
-                        "[smtc-worker] dispatched system media key fallback"
-                    );
-                }
-                WorkerCommand::UpdateFilter(_)
-                | WorkerCommand::SetPaused(_)
-                | WorkerCommand::Shutdown => {}
-            }
-        });
-    }
-
     async fn run_smtc_loop(
         filter: SessionFilterConfig,
         state_tx: watch::Sender<MediaSessionState>,
@@ -845,10 +585,16 @@ mod win_impl {
         startup_tx: std_mpsc::SyncSender<Result<(), MediaSmtcError>>,
     ) {
         let manager = match SmtcManager::RequestAsync() {
-            Ok(op) => match op.await {
-                Ok(mgr) => mgr,
-                Err(err) => {
+            Ok(op) => match tokio::time::timeout(SMTC_STARTUP_TIMEOUT, op).await {
+                Ok(Ok(mgr)) => mgr,
+                Ok(Err(err)) => {
                     let _ = startup_tx.send(Err(MediaSmtcError::WinRtError(err.to_string())));
+                    return;
+                }
+                Err(_) => {
+                    let _ = startup_tx.send(Err(MediaSmtcError::WinRtError(
+                        "SmtcManager::RequestAsync timed out".to_owned(),
+                    )));
                     return;
                 }
             },
@@ -962,7 +708,10 @@ mod win_impl {
                     }
                     if !switched_or_cleared {
                         if need_media {
-                            worker.refresh_media_properties().await;
+                            let defer_publish = need_playback || need_timeline;
+                            if worker.refresh_media_properties(!defer_publish).await {
+                                need_timeline = true;
+                            }
                         }
                         if (need_playback || need_timeline) && !worker.refresh_playback_and_timeline() {
                             let _ = worker.reselect_and_sync(&manager).await;
@@ -1004,7 +753,10 @@ mod win_impl {
                     }
                 };
 
-                let rt = match tokio::runtime::Builder::new_current_thread().build() {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                {
                     Ok(rt) => rt,
                     Err(err) => {
                         let _ = startup_tx.send(Err(MediaSmtcError::WinRtError(err.to_string())));
@@ -1019,10 +771,13 @@ mod win_impl {
             })
             .map_err(|err| MediaSmtcError::WinRtError(err.to_string()))?;
 
-        match startup_rx.recv() {
+        match startup_rx.recv_timeout(SMTC_STARTUP_TIMEOUT + Duration::from_secs(1)) {
             Ok(Ok(())) => Ok((state_rx, cmd_tx)),
             Ok(Err(err)) => Err(err),
-            Err(_) => Err(MediaSmtcError::WorkerDisconnected),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => Err(MediaSmtcError::WinRtError(
+                "SMTC worker startup timed out".to_owned(),
+            )),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(MediaSmtcError::WorkerDisconnected),
         }
     }
 }

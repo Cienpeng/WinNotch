@@ -22,8 +22,16 @@ pub(crate) fn is_hex_string(s: &str) -> bool {
     !s.is_empty() && s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const MAX_QRC_HEX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_QRC_INFLATED_BYTES: usize = 2 * 1024 * 1024;
+
 /// Decrypts QQ Music QRC hex payload using cached 3DES schedule (in-place) followed by zlib inflation.
 pub(crate) fn decrypt_qrc_hex(hex: &str) -> Result<String, LyricsError> {
+    if hex.len() > MAX_QRC_HEX_BYTES {
+        return Err(LyricsError::ProviderFailed(
+            "QRC encrypted payload exceeds size limit".to_owned(),
+        ));
+    }
     let mut buf = decode_hex(hex)?;
     if buf.is_empty() || !buf.len().is_multiple_of(8) {
         return Err(LyricsError::ProviderFailed(
@@ -38,11 +46,16 @@ pub(crate) fn decrypt_qrc_hex(hex: &str) -> Result<String, LyricsError> {
         *block = tmp;
     }
 
-    let mut decoder = ZlibDecoder::new(buf.as_slice());
+    let mut decoder = ZlibDecoder::new(buf.as_slice()).take((MAX_QRC_INFLATED_BYTES + 1) as u64);
     let mut inflated = Vec::new();
     decoder
         .read_to_end(&mut inflated)
         .map_err(|err| LyricsError::ProviderFailed(err.to_string()))?;
+    if inflated.len() > MAX_QRC_INFLATED_BYTES {
+        return Err(LyricsError::ProviderFailed(
+            "QRC decompressed payload exceeds size limit".to_owned(),
+        ));
+    }
     String::from_utf8(inflated).map_err(|err| LyricsError::ProviderFailed(err.to_string()))
 }
 

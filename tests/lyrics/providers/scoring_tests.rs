@@ -33,3 +33,12 @@ fn relaxed_scoring_matches_featured_bilingual_and_punctuation_titles() {
     assert_eq!(kws[0], "Time (Feat. 라도) Trouble Maker");
     assert!(kws.contains(&"Time Trouble Maker".to_owned()) && kws.contains(&"Time".to_owned()));
 }
+
+#[test]
+fn strip_title_suffixes_handles_unicode_case_length_changes_without_panicking() {
+    // 'İ' (U+0130, 2 bytes) lowercases to "i\u{307}" (3 bytes), and 'K' (U+212A, 3 bytes)
+    // lowercases to "k" (1 byte). Slicing with ASCII lowercase must preserve UTF-8 boundaries.
+    assert_eq!(strip_title_suffixes("İstanbul feat. Artist"), "İstanbul");
+    assert_eq!(strip_title_suffixes("Kelvin ft. Guest"), "Kelvin");
+    assert_eq!(strip_title_suffixes("İİİ FEAT. Someone"), "İİİ");
+}

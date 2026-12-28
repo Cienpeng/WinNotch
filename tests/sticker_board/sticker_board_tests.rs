@@ -175,3 +175,33 @@ fn initial_and_scaled_window_size_preserve_aspect_and_bounds() {
         (120.0, 68.0)
     );
 }
+
+#[test]
+fn deduplicates_identical_in_memory_clipboard_screenshots() {
+    let service = StickerBoardService::open_in_memory().expect("open in-memory");
+    let png_a = encode_test_png(120, 80);
+    let png_b = encode_test_png(64, 64);
+
+    let first = service
+        .add_from_clipboard_png(png_a.clone())
+        .expect("add a")
+        .expect("created a");
+    let second = service
+        .add_from_clipboard_png(png_b)
+        .expect("add b")
+        .expect("created b");
+    let usage_before = service.usage().expect("usage before dup");
+
+    // Re-pasting png_a must reuse the existing entry and move it to the top without duplicating RAM.
+    let dup = service
+        .add_from_clipboard_png(png_a)
+        .expect("add dup a")
+        .expect("returns existing a");
+    assert_eq!(dup.id, first.id);
+    assert_eq!(service.usage().expect("usage after dup"), usage_before);
+
+    let items = service.list().expect("list");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].id, first.id);
+    assert_eq!(items[1].id, second.id);
+}

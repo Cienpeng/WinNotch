@@ -199,7 +199,7 @@ impl AppRuntime {
             && let (Some(lyric_ctrl), MediaSessionState::Active(snapshot)) =
                 (&lyric_controller, &live_media)
         {
-            let fp = snapshot.track_fingerprint();
+            let fp = snapshot.track_fingerprint().to_owned();
             lyric_ctrl.request_track(fp.clone(), build_track_query(snapshot));
             last_lyric_request = Some((fp, snapshot.duration_ms()));
         }

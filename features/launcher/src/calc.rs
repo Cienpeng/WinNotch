@@ -1,5 +1,8 @@
 use crate::model::CalcResult;
 
+const MAX_EXPR_BYTES: usize = 512;
+const MAX_PARSE_DEPTH: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Token {
     Number { value: f64, is_hex: bool },
@@ -34,7 +37,7 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
             break;
         };
         let ch_len = ch.len_utf8();
-        if ch.is_whitespace() || ch == '_' || ch == ',' {
+        if ch.is_whitespace() {
             i += ch_len;
             continue;
         }
@@ -74,15 +77,33 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
             '0' if matches!(bytes.get(i + 1), Some(b'x' | b'X')) => {
                 i += 2;
                 let start = i;
-                while let Some(&b) = bytes.get(i)
-                    && b.is_ascii_hexdigit()
-                {
-                    i += 1;
+                let mut clean: Option<String> = None;
+                let mut prev_was_hex = false;
+                while let Some(&b) = bytes.get(i) {
+                    if b.is_ascii_hexdigit() {
+                        if let Some(buf) = &mut clean {
+                            buf.push(b as char);
+                        }
+                        prev_was_hex = true;
+                        i += 1;
+                    } else if b == b'_'
+                        && prev_was_hex
+                        && bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                    {
+                        if clean.is_none() {
+                            clean = Some(input[start..i].to_owned());
+                        }
+                        prev_was_hex = false;
+                        i += 1;
+                    } else {
+                        break;
+                    }
                 }
                 if i == start {
                     return None;
                 }
-                let parsed = u128::from_str_radix(&input[start..i], 16).ok()?;
+                let hex_str = clean.as_deref().unwrap_or(&input[start..i]);
+                let parsed = u128::from_str_radix(hex_str, 16).ok()?;
                 let value = parsed as f64;
                 if !value.is_finite() {
                     return None;
@@ -95,17 +116,36 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
             '0'..='9' | '.' => {
                 let start = i;
                 let mut seen_dot = false;
+                let mut prev_was_digit = false;
+                let mut clean: Option<String> = None;
                 while let Some(&b) = bytes.get(i) {
                     if b.is_ascii_digit() {
+                        if let Some(buf) = &mut clean {
+                            buf.push(b as char);
+                        }
+                        prev_was_digit = true;
                         i += 1;
                     } else if b == b'.' && !seen_dot {
+                        if let Some(buf) = &mut clean {
+                            buf.push('.');
+                        }
                         seen_dot = true;
+                        prev_was_digit = false;
+                        i += 1;
+                    } else if ((b == b',' && !seen_dot) || b == b'_')
+                        && prev_was_digit
+                        && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                    {
+                        if clean.is_none() {
+                            clean = Some(input[start..i].to_owned());
+                        }
+                        prev_was_digit = false;
                         i += 1;
                     } else {
                         break;
                     }
                 }
-                let num_str = &input[start..i];
+                let num_str = clean.as_deref().unwrap_or(&input[start..i]);
                 if num_str == "." {
                     return None;
                 }
@@ -131,6 +171,7 @@ fn tokenize(input: &str) -> Option<Vec<Token>> {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
     has_operator: bool,
     has_hex_prefix: bool,
 }
@@ -140,9 +181,20 @@ impl<'a> Parser<'a> {
         Self {
             tokens,
             pos: 0,
+            depth: 0,
             has_operator: false,
             has_hex_prefix: false,
         }
+    }
+
+    fn with_depth(&mut self, f: impl FnOnce(&mut Self) -> Option<f64>) -> Option<f64> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 
     fn peek(&self) -> Option<Token> {
@@ -213,17 +265,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Option<f64> {
-        match self.peek()? {
-            Token::Plus => {
-                self.advance();
-                self.parse_unary()
+        let mut negate = false;
+        while let Some(tok) = self.peek() {
+            match tok {
+                Token::Plus => {
+                    self.advance();
+                }
+                Token::Minus => {
+                    self.advance();
+                    negate = !negate;
+                }
+                _ => break,
             }
-            Token::Minus => {
-                self.advance();
-                Some(-self.parse_unary()?)
-            }
-            _ => self.parse_power(),
         }
+        let val = self.parse_power()?;
+        Some(if negate { -val } else { val })
     }
 
     fn parse_power(&mut self) -> Option<f64> {
@@ -231,7 +287,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), Some(Token::Caret)) {
             self.advance();
             self.has_operator = true;
-            let rhs = self.parse_unary()?;
+            let rhs = self.with_depth(Self::parse_unary)?;
             let result = lhs.powf(rhs);
             return if result.is_finite() {
                 Some(result)
@@ -276,7 +332,7 @@ impl<'a> Parser<'a> {
                 Some(value)
             }
             Token::LParen => {
-                let value = self.parse_expr()?;
+                let value = self.with_depth(Self::parse_expr)?;
                 match self.advance() {
                     Some(Token::RParen) => Some(value),
                     _ => None,
@@ -290,7 +346,7 @@ impl<'a> Parser<'a> {
 /// Evaluates a math expression when it contains an explicit operator or `0x` hex prefix.
 pub fn evaluate_expression(raw: &str) -> Option<CalcResult> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > MAX_EXPR_BYTES {
         return None;
     }
     let tokens = tokenize(trimmed)?;

@@ -1,5 +1,7 @@
+#[cfg(test)]
+use nucleo_matcher::Config;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Matcher, Utf32Str};
 
 use crate::model::{ActionKind, ResultKind, ResultMeta, SearchResult, SystemCommand};
 
@@ -78,7 +80,18 @@ const SYSTEM_COMMANDS: &[SystemCommandSpec] = &[
 ];
 
 /// Fuzzy-matches built-in system commands against Chinese, English, and Pinyin keywords.
+#[cfg(test)]
 pub fn match_system_commands(query: &str, limit: usize) -> Vec<SearchResult> {
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    match_system_commands_with_matcher(query, limit, &mut matcher)
+}
+
+/// Fuzzy-matches built-in system commands reusing an existing `nucleo_matcher::Matcher`.
+pub fn match_system_commands_with_matcher(
+    query: &str,
+    limit: usize,
+    matcher: &mut Matcher,
+) -> Vec<SearchResult> {
     if limit == 0 {
         return Vec::new();
     }
@@ -92,7 +105,6 @@ pub fn match_system_commands(query: &str, limit: usize) -> Vec<SearchResult> {
     }
 
     let query_lower = trimmed.to_lowercase();
-    let mut matcher = Matcher::new(Config::DEFAULT);
     let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
     let mut buf = Vec::new();
     let mut scored: Vec<(&SystemCommandSpec, u32)> = Vec::new();
@@ -100,7 +112,7 @@ pub fn match_system_commands(query: &str, limit: usize) -> Vec<SearchResult> {
     for spec in SYSTEM_COMMANDS {
         buf.clear();
         let haystack = Utf32Str::new(spec.keywords, &mut buf);
-        let Some(base_score) = pattern.score(haystack, &mut matcher) else {
+        let Some(base_score) = pattern.score(haystack, matcher) else {
             continue;
         };
         let title_lower = spec.title.to_lowercase();

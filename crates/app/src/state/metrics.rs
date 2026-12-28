@@ -54,7 +54,7 @@ impl AppRuntime {
                     let dur_ms = snapshot.duration_ms();
                     let needs_request = match &self.last_lyric_request {
                         None => true,
-                        Some((prev_fp, _)) if prev_fp != &fp => true,
+                        Some((prev_fp, _)) if prev_fp != fp => true,
                         Some((_, prev_dur)) => {
                             let dur_changed = (*prev_dur == 0 && dur_ms > 0)
                                 || (*prev_dur > 0
@@ -63,15 +63,16 @@ impl AppRuntime {
                             dur_changed
                                 && !lyric_state_matches_duration(
                                     self.lyric_controller.as_ref(),
-                                    &fp,
+                                    fp,
                                     dur_ms,
                                 )
                         }
                     };
                     if needs_request {
-                        self.last_lyric_request = Some((fp.clone(), dur_ms));
+                        let fp_owned = fp.to_owned();
+                        self.last_lyric_request = Some((fp_owned.clone(), dur_ms));
                         if let Some(ctrl) = &self.lyric_controller {
-                            ctrl.request_track(fp, build_track_query(snapshot));
+                            ctrl.request_track(fp_owned, build_track_query(snapshot));
                         }
                     }
                     match snapshot.status() {

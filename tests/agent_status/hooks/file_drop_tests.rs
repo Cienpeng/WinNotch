@@ -229,5 +229,30 @@ fn hermes_plugin_dir_lifecycle_and_unowned_protection() {
     assert_eq!(std::fs::read_to_string(&py_path).expect("read"), custom_py);
     assert!(yaml_path.exists());
 
+    // 4. Removing owned files preserves unrelated user files placed inside plugin_dir.
+    std::fs::remove_file(&py_path).expect("clear custom py");
+    installer.install(exe, 28100).expect("reinstall hermes");
+    let user_note = plugin_dir.join("notes.txt");
+    std::fs::write(&user_note, "keep me").expect("seed user note");
+    installer.remove().expect("remove only owned files");
+    assert!(!yaml_path.exists());
+    assert!(!py_path.exists());
+    assert!(plugin_dir.exists());
+    assert_eq!(
+        std::fs::read_to_string(&user_note).expect("user note preserved"),
+        "keep me"
+    );
+
+    // 5. Partial installation (one owned file missing) still uninstalls cleanly.
+    std::fs::remove_file(&user_note).expect("remove note");
+    std::fs::write(
+        &yaml_path,
+        format!("# {WIN_NOTCH_FILE_MARKER} port=28100\n"),
+    )
+    .expect("seed partial install");
+    installer.remove().expect("remove partial install");
+    assert!(!yaml_path.exists());
+    assert!(!plugin_dir.exists());
+
     let _ = std::fs::remove_dir_all(&base);
 }

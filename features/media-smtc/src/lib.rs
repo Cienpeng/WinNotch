@@ -1,9 +1,13 @@
+#[cfg(target_os = "windows")]
+mod com_guards;
 mod controller;
 mod error;
 mod model;
 mod session_picker;
 mod thumbnail;
 mod timeline;
+#[cfg(target_os = "windows")]
+mod transport;
 mod worker;
 
 pub use controller::{MediaController, SmtcController};

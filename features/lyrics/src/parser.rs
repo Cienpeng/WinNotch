@@ -190,7 +190,11 @@ fn parse_timestamp_ms(tag: &str) -> Option<u64> {
         },
         Some(_) => return None,
     };
-    Some(mins * 60_000 + secs * 1_000 + millis)
+    Some(
+        mins.saturating_mul(60_000)
+            .saturating_add(secs.saturating_mul(1_000))
+            .saturating_add(millis),
+    )
 }
 
 fn parse_qq_line_prefix(line: &str) -> Option<(u64, &str)> {

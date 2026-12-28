@@ -76,3 +76,47 @@ fn expires_done_and_stale_working_sessions_automatically() {
     assert!(mgr.prune_expired(t0 + Duration::from_secs(320)));
     assert!(mgr.active_view(t0 + Duration::from_secs(320)).is_none());
 }
+
+#[test]
+fn expires_stale_waiting_and_error_and_caps_sessions_and_strings() {
+    let t0 = Instant::now();
+    let mut mgr = AgentStatusManager::new(10, 60);
+
+    mgr.apply_event(ev(AgentKind::ClaudeCode, AgentState::Error, "e1"), t0);
+    assert_eq!(mgr.next_expiry(), Some(t0 + Duration::from_secs(60)));
+    assert!(mgr.active_view(t0 + Duration::from_secs(59)).is_some());
+    assert!(mgr.prune_expired(t0 + Duration::from_secs(60)));
+    assert!(mgr.active_view(t0 + Duration::from_secs(60)).is_none());
+
+    mgr.apply_event(ev(AgentKind::Codex, AgentState::Waiting, "w1"), t0);
+    assert_eq!(mgr.next_expiry(), Some(t0 + Duration::from_secs(120)));
+    assert!(mgr.active_view(t0 + Duration::from_secs(119)).is_some());
+    assert!(mgr.prune_expired(t0 + Duration::from_secs(120)));
+    assert!(mgr.active_view(t0 + Duration::from_secs(120)).is_none());
+
+    // String length truncation on multibyte UTF-8 boundaries.
+    let long_id = "会".repeat(100);
+    let long_summary = "摘".repeat(200);
+    let view = mgr
+        .apply_event(
+            AgentEvent::new(
+                AgentKind::ClaudeCode,
+                AgentState::Working,
+                Some(long_id),
+                Some(long_summary),
+            ),
+            t0,
+        )
+        .expect("working active");
+    assert!(view.session_id().len() <= MAX_SESSION_ID_BYTES);
+    assert!(view.summary().expect("summary").len() <= MAX_SUMMARY_BYTES);
+
+    // Session cap evicts lowest-priority/oldest entries cleanly.
+    for i in 0..(MAX_SESSIONS + 20) {
+        mgr.apply_event(
+            ev(AgentKind::Antigravity, AgentState::Done, &format!("s-{i}")),
+            t0 + Duration::from_millis(i as u64),
+        );
+    }
+    assert!(mgr.sessions.len() <= MAX_SESSIONS);
+}

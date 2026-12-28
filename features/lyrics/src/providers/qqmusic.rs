@@ -5,8 +5,9 @@ use crate::{LyricsError, SyncedLyrics, TrackQuery, parser};
 
 use super::qq_crypto::{decode_base64_lyric, decode_qrc_stream, extract_xml_tag_text};
 use super::{
-    LyricFuture, LyricProvider, PreparedQuery, build_http_client, finalize_ranked, provider_err,
-    send_json, try_ranked_keywords, validate_provider_candidate,
+    LyricFuture, LyricProvider, MAX_HTTP_BODY_BYTES, PreparedQuery, build_http_client,
+    finalize_ranked, provider_err, read_response_bytes_bounded, send_json, try_ranked_keywords,
+    validate_provider_candidate,
 };
 
 const QQ_REFERER: &str = "https://y.qq.com/";
@@ -156,9 +157,19 @@ impl QqMusicProvider {
         picked: &QqSongMatch,
     ) -> Result<Option<SyncedLyrics>, LyricsError> {
         let mut merged = if !picked.song_id.is_empty() {
-            self.fetch_qrc_lyrics(&picked.song_id)
-                .await?
-                .map(|(orig, trans)| parser::merge_bilingual(&orig, trans.as_deref()))
+            match self.fetch_qrc_lyrics(&picked.song_id).await {
+                Ok(found) => {
+                    found.map(|(orig, trans)| parser::merge_bilingual(&orig, trans.as_deref()))
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        song_id = %picked.song_id,
+                        ?err,
+                        "[lyrics/qqmusic] QRC download error, trying base64 fallback"
+                    );
+                    None
+                }
+            }
         } else {
             None
         };
@@ -186,9 +197,16 @@ impl QqMusicProvider {
         query: &TrackQuery,
         keyword: &str,
     ) -> Result<Vec<QqSongMatch>, LyricsError> {
-        let hits = self.search_musicu(query, keyword).await?;
-        if !hits.is_empty() {
-            return Ok(hits);
+        match self.search_musicu(query, keyword).await {
+            Ok(hits) if !hits.is_empty() => return Ok(hits),
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(
+                    keyword,
+                    ?err,
+                    "[lyrics/qqmusic] musicu search error, trying client_search_cp"
+                );
+            }
         }
         self.search_client_cp(query, keyword).await
     }
@@ -272,7 +290,8 @@ impl QqMusicProvider {
             tracing::debug!(%status, song_id, "[lyrics/qqmusic] QRC download failed");
             return Ok(None);
         }
-        let raw = resp.text().await.map_err(provider_err)?;
+        let bytes = read_response_bytes_bounded(resp, MAX_HTTP_BODY_BYTES).await?;
+        let raw = String::from_utf8_lossy(&bytes);
         let cleaned_xml = raw.replace("<!--", "").replace("-->", "");
         let orig = extract_xml_tag_text(&cleaned_xml, "content").and_then(decode_qrc_stream);
         let trans = extract_xml_tag_text(&cleaned_xml, "contentts")

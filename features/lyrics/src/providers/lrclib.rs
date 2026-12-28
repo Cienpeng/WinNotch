@@ -4,8 +4,8 @@ use crate::validate::sanitize_and_validate;
 use crate::{LyricsError, SyncedLyrics, TrackQuery, parser};
 
 use super::{
-    LyricFuture, LyricProvider, MAX_CANDIDATES_TO_TRY, PreparedQuery, build_http_client,
-    build_search_keywords, provider_err,
+    LyricFuture, LyricProvider, MAX_CANDIDATES_TO_TRY, MAX_HTTP_BODY_BYTES, PreparedQuery,
+    build_http_client, build_search_keywords, provider_err, read_response_bytes_bounded,
 };
 
 #[derive(Debug, Deserialize)]
@@ -42,8 +42,12 @@ impl LrcLibProvider {
             return Ok(None);
         }
 
-        if let Some(exact) = self.fetch_exact(query).await? {
-            return Ok(Some(exact));
+        match self.fetch_exact(query).await {
+            Ok(Some(exact)) => return Ok(Some(exact)),
+            Ok(None) => {}
+            Err(err) => {
+                tracing::debug!(?err, "[lyrics/lrclib] /api/get error, trying /api/search");
+            }
         }
         self.search_fallback(query).await
     }
@@ -78,7 +82,8 @@ impl LrcLibProvider {
             tracing::debug!(%status, "[lyrics/lrclib] /api/get miss");
             return Ok(None);
         }
-        let rec: LrcLibRecord = resp.json().await.map_err(provider_err)?;
+        let bytes = read_response_bytes_bounded(resp, MAX_HTTP_BODY_BYTES).await?;
+        let rec: LrcLibRecord = serde_json::from_slice(&bytes).map_err(provider_err)?;
         let Some(mut parsed) = record_to_lyrics(rec) else {
             return Ok(None);
         };
@@ -98,21 +103,48 @@ impl LrcLibProvider {
         &self,
         query: &TrackQuery,
     ) -> Result<Option<SyncedLyrics>, LyricsError> {
+        let mut any_ok = false;
+        let mut last_err: Option<LyricsError> = None;
         for keyword in build_search_keywords(query).into_iter().take(2) {
-            let resp = self
+            let resp = match self
                 .client
                 .get("https://lrclib.net/api/search")
                 .query(&[("q", keyword.as_str())])
                 .send()
                 .await
-                .map_err(provider_err)?;
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::debug!(keyword, ?err, "[lyrics/lrclib] /api/search request error");
+                    last_err = Some(provider_err(err));
+                    continue;
+                }
+            };
 
             let status = resp.status();
             if !status.is_success() {
                 tracing::debug!(%status, keyword, "[lyrics/lrclib] /api/search failed");
                 continue;
             }
-            let records: Vec<LrcLibRecord> = resp.json().await.map_err(provider_err)?;
+            let bytes = match read_response_bytes_bounded(resp, MAX_HTTP_BODY_BYTES).await {
+                Ok(b) => b,
+                Err(err) => {
+                    tracing::debug!(keyword, ?err, "[lyrics/lrclib] /api/search body read error");
+                    last_err = Some(err);
+                    continue;
+                }
+            };
+            let records: Vec<LrcLibRecord> = match serde_json::from_slice(&bytes) {
+                Ok(r) => {
+                    any_ok = true;
+                    r
+                }
+                Err(err) => {
+                    tracing::debug!(keyword, ?err, "[lyrics/lrclib] /api/search JSON parse error");
+                    last_err = Some(provider_err(err));
+                    continue;
+                }
+            };
             let total = records.len();
             let prepared = PreparedQuery::new(query);
             let mut ranked: Vec<(i32, LrcLibRecord)> = records
@@ -146,6 +178,11 @@ impl LrcLibProvider {
                 }
             }
             tracing::debug!(%status, keyword, total, "[lyrics/lrclib] /api/search miss");
+        }
+        if !any_ok
+            && let Some(err) = last_err
+        {
+            return Err(err);
         }
         Ok(None)
     }

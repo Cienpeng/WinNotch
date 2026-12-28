@@ -38,20 +38,6 @@ fn strips_title_artist_header_and_validates_lines_duration_and_coverage() {
 }
 
 #[test]
-fn detects_latin_dominant_queries() {
-    assert!(is_latin_dominant_query(&TrackQuery::new(
-        "34+35",
-        "Ariana Grande"
-    )));
-    assert!(!is_latin_dominant_query(&TrackQuery::new(
-        "Time (Feat. 라도)",
-        "Trouble Maker"
-    )));
-    assert!(!is_latin_dominant_query(&TrackQuery::new("温柔", "五月天")));
-    assert!(!is_latin_dominant_query(&TrackQuery::new("34+35", "")));
-}
-
-#[test]
 fn detects_non_chinese_vs_chinese_lyrics() {
     let english = SyncedLyrics::new(vec![
         LyricLine::new(1_000, "Never gonna give you up"),

@@ -22,7 +22,9 @@ pub fn expand_targets(inputs: &[PathBuf]) -> ExpandedTargets {
 
 /// Expands dropped files and folders iteratively with explicit depth and file-count bounds.
 ///
-/// Symbolic links (and Windows reparse points/junctions) are skipped without traversal.
+/// Symbolic links and NTFS directory junctions are skipped without traversal, while preserving
+/// regular files that carry non-symlink reparse tags (such as OneDrive cloud placeholders and
+/// WOF-compressed files).
 pub fn expand_targets_with_limits(
     inputs: &[PathBuf],
     max_depth: usize,
@@ -44,7 +46,7 @@ pub fn expand_targets_with_limits(
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             continue;
         };
-        if is_symlink_or_reparse(&meta) {
+        if is_symlink_entry(&meta) {
             out.skipped_symlinks += 1;
             continue;
         }
@@ -54,7 +56,7 @@ pub fn expand_targets_with_limits(
                 return out;
             }
         } else if meta.is_dir() {
-            let key = normalize_path_key(path);
+            let key = common::normalize_path_key(path);
             if seen_dirs.insert(key) {
                 dir_stack.push((path.clone(), 0));
             }
@@ -70,7 +72,7 @@ pub fn expand_targets_with_limits(
             let Ok(meta) = std::fs::symlink_metadata(&child) else {
                 continue;
             };
-            if is_symlink_or_reparse(&meta) {
+            if is_symlink_entry(&meta) {
                 out.skipped_symlinks += 1;
                 continue;
             }
@@ -81,7 +83,7 @@ pub fn expand_targets_with_limits(
                 }
             } else if meta.is_dir() {
                 if depth < max_depth {
-                    let key = normalize_path_key(&child);
+                    let key = common::normalize_path_key(&child);
                     if seen_dirs.insert(key) {
                         dir_stack.push((child, depth + 1));
                     }
@@ -131,7 +133,7 @@ fn push_unique_file(
     files: &mut Vec<PathBuf>,
     max_files: usize,
 ) -> bool {
-    let key = normalize_path_key(path);
+    let key = common::normalize_path_key(path);
     if key.is_empty() || seen.contains(&key) {
         return true;
     }
@@ -150,49 +152,9 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-fn normalize_path_key(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = strip_verbatim_prefix(&resolved.to_string_lossy());
-    #[cfg(windows)]
-    {
-        let mut norm = raw.replace('/', "\\");
-        while norm.len() > 3 && norm.ends_with('\\') {
-            norm.pop();
-        }
-        norm.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        let mut norm = raw;
-        while norm.len() > 1 && norm.ends_with('/') {
-            norm.pop();
-        }
-        norm
-    }
-}
-
-fn strip_verbatim_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
-    }
+fn is_symlink_entry(meta: &std::fs::Metadata) -> bool {
+    // Rust's Windows std implementation of `is_symlink()` inspects the reparse tag and
+    // returns true for symlinks and NTFS mount points/junctions while allowing OneDrive
+    // cloud placeholders and WOF-compressed regular files.
+    meta.file_type().is_symlink()
 }

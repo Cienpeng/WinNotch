@@ -1,4 +1,6 @@
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
@@ -10,6 +12,8 @@ use crate::MediaSmtcError;
 const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(target_os = "windows")]
 const CHUNK_SIZE: u32 = 65_536;
+#[cfg(target_os = "windows")]
+const THUMBNAIL_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Builds a stable fingerprint for deduplicating track artwork fetches.
 pub fn track_fingerprint(source_app_id: &str, title: &str, artist: &str, album: &str) -> String {
@@ -104,21 +108,48 @@ impl ThumbnailCache {
 }
 
 /// Asynchronously reads an SMTC `IRandomAccessStreamReference` cover stream into memory.
+///
+/// Rejects oversized artwork (`> 4 MiB`) cleanly as `Ok(None)` instead of returning truncated
+/// bytes, and enforces per-operation timeouts so hung players never stall thumbnail tracking.
 #[cfg(target_os = "windows")]
 pub async fn read_thumbnail_async(
     reference: IRandomAccessStreamReference,
 ) -> Result<Option<Arc<[u8]>>, MediaSmtcError> {
-    let stream = reference.OpenReadAsync()?.await?;
+    let stream = tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reference.OpenReadAsync()?)
+        .await
+        .map_err(|_| MediaSmtcError::WinRtError("SMTC thumbnail OpenReadAsync timed out".to_owned()))??;
     let declared_size = stream.Size().unwrap_or(0);
-    let initial_cap = usize::try_from(declared_size.min(MAX_THUMBNAIL_BYTES as u64)).unwrap_or(0);
+    if declared_size > MAX_THUMBNAIL_BYTES as u64 {
+        tracing::debug!(
+            declared_size,
+            max = MAX_THUMBNAIL_BYTES,
+            "[smtc-worker] skipping oversized thumbnail"
+        );
+        let _ = stream.Close();
+        return Ok(None);
+    }
+
+    let initial_cap = usize::try_from(declared_size).unwrap_or(0);
     let mut out = Vec::with_capacity(initial_cap);
 
     let input = stream.GetInputStreamAt(0)?;
     let reader = DataReader::CreateDataReader(&input)?;
+    let mut oversized = false;
 
     while out.len() < MAX_THUMBNAIL_BYTES {
         let remaining = (MAX_THUMBNAIL_BYTES - out.len()).min(CHUNK_SIZE as usize) as u32;
-        let loaded = reader.LoadAsync(remaining)?.await?;
+        let loaded = match tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reader.LoadAsync(remaining)?)
+            .await
+        {
+            Ok(res) => res?,
+            Err(_) => {
+                let _ = reader.Close();
+                let _ = stream.Close();
+                return Err(MediaSmtcError::WinRtError(
+                    "SMTC thumbnail LoadAsync timed out".to_owned(),
+                ));
+            }
+        };
         if loaded == 0 {
             break;
         }
@@ -127,10 +158,25 @@ pub async fn read_thumbnail_async(
         reader.ReadBytes(&mut out[start..])?;
     }
 
+    if out.len() == MAX_THUMBNAIL_BYTES {
+        // Probe for 1 additional byte to distinguish exact 4 MiB images from truncated streams.
+        let extra = match tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reader.LoadAsync(1)?).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) | Err(_) => 0,
+        };
+        if extra > 0 {
+            tracing::debug!(
+                max = MAX_THUMBNAIL_BYTES,
+                "[smtc-worker] dropping truncated thumbnail exceeding 4 MiB"
+            );
+            oversized = true;
+        }
+    }
+
     let _ = reader.Close();
     let _ = stream.Close();
 
-    if out.is_empty() {
+    if oversized || out.is_empty() {
         Ok(None)
     } else {
         Ok(Some(Arc::from(out)))
