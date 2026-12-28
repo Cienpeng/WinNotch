@@ -24,6 +24,8 @@ pub(in crate::ui::sidebar) struct StickyNoteTabView {
     input: Entity<InputState>,
     draft_empty: bool,
     items: Vec<StickyNote>,
+    sidebar_visible: bool,
+    dirty: bool,
     _subscriptions: Vec<Subscription>,
     _event_task: Task<()>,
     _refresh_task: Option<Task<()>>,
@@ -66,6 +68,8 @@ impl StickyNoteTabView {
             input,
             draft_empty: true,
             items: Vec::new(),
+            sidebar_visible: true,
+            dirty: false,
             _subscriptions: vec![input_sub],
             _event_task: event_task,
             _refresh_task: None,
@@ -74,16 +78,66 @@ impl StickyNoteTabView {
         view
     }
 
+    pub(in crate::ui::sidebar) fn on_sidebar_hidden(&mut self, _cx: &mut Context<Self>) {
+        self.sidebar_visible = false;
+        self._refresh_task = None;
+        self.items.clear();
+        self.items.shrink_to_fit();
+        self.dirty = true;
+    }
+
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {
         let mut rx = event_bus.subscribe();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 match rx.recv().await {
-                    Ok(StateEvent::StickyNotesChanged)
-                    | Ok(StateEvent::SidebarVisibilityChanged(true)) => {
+                    Ok(StateEvent::StickyNotesChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                view.refresh_items(cx);
+                                let enabled = cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .sticky_note();
+                                if view.sidebar_visible && enabled {
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(StateEvent::SidebarVisibilityChanged(true)) => {
+                        if this
+                            .update(cx, |view, cx| {
+                                view.sidebar_visible = true;
+                                if !cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .sticky_note()
+                                {
+                                    return;
+                                }
+                                if view.dirty {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(StateEvent::SidebarVisibilityChanged(false)) => {
+                        if this
+                            .update(cx, |view, cx| {
+                                view.on_sidebar_hidden(cx);
                             })
                             .is_err()
                         {
@@ -100,9 +154,16 @@ impl StickyNoteTabView {
                                 if removed {
                                     view._refresh_task = None;
                                     view.items.clear();
+                                    view.items.shrink_to_fit();
+                                    view.dirty = true;
                                     cx.notify();
                                 } else if added {
-                                    view.refresh_items(cx);
+                                    if view.sidebar_visible {
+                                        view.dirty = false;
+                                        view.refresh_items(cx);
+                                    } else {
+                                        view.dirty = true;
+                                    }
                                 }
                             })
                             .is_err()
@@ -114,8 +175,17 @@ impl StickyNoteTabView {
                         tracing::warn!(skipped, "[sticky-note-ui] EventBus lagged; resyncing");
                         if this
                             .update(cx, |view, cx| {
-                                view.service = cx.global::<AppRuntime>().sticky_note_service();
-                                view.refresh_items(cx);
+                                let runtime = cx.global::<AppRuntime>();
+                                view.service = runtime.sticky_note_service();
+                                view.sidebar_visible = runtime.state().is_sidebar_open();
+                                if view.sidebar_visible
+                                    && runtime.state().config().features().sticky_note()
+                                {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
                             })
                             .is_err()
                         {

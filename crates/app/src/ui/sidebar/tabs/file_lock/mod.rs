@@ -181,6 +181,7 @@ impl FileLockTabView {
         if !self.terminating_pids.insert(pid) {
             return;
         }
+        let generation = self.scan_generation;
         self.pid_errors.remove(&pid);
         cx.notify();
 
@@ -190,6 +191,9 @@ impl FileLockTabView {
                 .spawn(async move { win_platform::terminate_process(pid) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if view.scan_generation != generation {
+                    return;
+                }
                 view.terminating_pids.remove(&pid);
                 match result {
                     Ok(()) => {

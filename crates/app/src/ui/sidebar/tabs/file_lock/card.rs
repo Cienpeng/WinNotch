@@ -19,8 +19,8 @@ pub(super) fn render_process_card(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let pid = process.pid;
-    let card_id = SharedString::from(format!("fl-card-{pid}"));
-    let kill_id = SharedString::from(format!("fl-kill-{pid}"));
+    let card_id = ("fl-card", pid as usize);
+    let kill_id = ("fl-kill", pid as usize);
     let group_name = SharedString::from(format!("fl-grp-{pid}"));
 
     let is_dark = cx.theme().is_dark();

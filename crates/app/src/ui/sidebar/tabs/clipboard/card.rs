@@ -1,14 +1,13 @@
-use std::sync::Arc;
-
 use clipboard::{ClipboardItem, ContentKind};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Image, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
 use super::card_body::{kind_icon, render_semantic_body};
+use crate::ui::image_cache::CachedImage;
 use crate::theme::sticky_note_accent;
 
 const DETAIL_BUTTON_MIN_CHARS: usize = 24;
@@ -28,15 +27,18 @@ pub(super) fn should_show_detail_button(item: &ClipboardItem) -> bool {
     if item.kind == ContentKind::Image {
         return false;
     }
-    item.text_content.as_deref().is_some_and(|text| {
-        text.contains('\n') || text.contains('\r') || text.chars().count() > DETAIL_BUTTON_MIN_CHARS
-    })
+    if item.is_text_truncated || item.char_count() > DETAIL_BUTTON_MIN_CHARS {
+        return true;
+    }
+    item.text_content
+        .as_deref()
+        .is_some_and(|text| text.contains('\n') || text.contains('\r'))
 }
 
 /// Renders a semantic clipboard card with preview body and pin/delete footer actions.
 pub(super) fn render_clipboard_card(
     item: &ClipboardItem,
-    thumbnail: Option<Arc<Image>>,
+    thumbnail: Option<CachedImage>,
     is_copied: bool,
     handlers: CardHandlers,
     cx: &App,

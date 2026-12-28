@@ -45,6 +45,7 @@ pub(in crate::ui::sidebar) struct StickerBoardTabView {
     thumbnails: StickerThumbCache,
     status_hint: Option<SharedString>,
     focus_handle: FocusHandle,
+    sidebar_visible: bool,
     dirty: bool,
     _event_task: Task<()>,
     _refresh_task: Option<Task<()>>,
@@ -67,6 +68,7 @@ impl StickerBoardTabView {
             thumbnails: StickerThumbCache::default(),
             status_hint: None,
             focus_handle: cx.focus_handle(),
+            sidebar_visible: true,
             dirty: false,
             _event_task: event_task,
             _refresh_task: None,
@@ -81,12 +83,27 @@ impl StickerBoardTabView {
         self.focus_handle.clone()
     }
 
-    pub(super) fn apply_loaded_thumbnails(
+    pub(in crate::ui::sidebar) fn on_sidebar_hidden(
         &mut self,
-        loaded: Vec<LoadedStickerThumb>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.thumbnails.apply_loaded(loaded, cx);
+        self.sidebar_visible = false;
+        self._refresh_task = None;
+        self.items.clear();
+        self.items.shrink_to_fit();
+        self.open_ids.clear();
+        self.thumbnails.clear(Some(window), cx);
+        self.dirty = true;
+    }
+
+    pub(super) fn apply_loaded_thumbnails(
+        &mut self,
+        wave: u64,
+        loaded: Vec<LoadedStickerThumb>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.thumbnails.apply_loaded(wave, loaded, cx)
     }
 
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {
@@ -97,8 +114,10 @@ impl StickerBoardTabView {
                     Ok(StateEvent::StickerWindowsChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                view.sync_open_ids(cx);
-                                cx.notify();
+                                if view.sidebar_visible {
+                                    view.sync_open_ids(cx);
+                                    cx.notify();
+                                }
                             })
                             .is_err()
                         {
@@ -108,7 +127,17 @@ impl StickerBoardTabView {
                     Ok(StateEvent::StickerBoardChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                view.refresh_items(cx);
+                                let enabled = cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .sticker_board();
+                                if view.sidebar_visible && enabled {
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
                             })
                             .is_err()
                         {
@@ -118,9 +147,24 @@ impl StickerBoardTabView {
                     Ok(StateEvent::SidebarVisibilityChanged(true)) => {
                         if this
                             .update(cx, |view, cx| {
-                                view.sync_open_ids(cx);
-                                view.thumbnails.ensure_loaded(&view.items, cx);
-                                cx.notify();
+                                view.sidebar_visible = true;
+                                if !cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .sticker_board()
+                                {
+                                    return;
+                                }
+                                if view.dirty {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.sync_open_ids(cx);
+                                    view.thumbnails.ensure_loaded(&view.items, cx);
+                                    cx.notify();
+                                }
                             })
                             .is_err()
                         {
@@ -130,7 +174,13 @@ impl StickerBoardTabView {
                     Ok(StateEvent::SidebarVisibilityChanged(false)) => {
                         if this
                             .update(cx, |view, cx| {
-                                view.thumbnails.clear(cx);
+                                view.sidebar_visible = false;
+                                view._refresh_task = None;
+                                view.items.clear();
+                                view.items.shrink_to_fit();
+                                view.open_ids.clear();
+                                view.thumbnails.clear(None, cx);
+                                view.dirty = true;
                             })
                             .is_err()
                         {
@@ -144,11 +194,13 @@ impl StickerBoardTabView {
                                     view._refresh_task = None;
                                     view._hint_task = None;
                                     view.status_hint = None;
+                                    view.items.clear();
+                                    view.items.shrink_to_fit();
                                     view.open_ids.clear();
-                                    view.thumbnails.clear(cx);
+                                    view.thumbnails.clear(None, cx);
                                     view.dirty = true;
                                     cx.notify();
-                                } else if view.dirty {
+                                } else if view.dirty && view.sidebar_visible {
                                     view.dirty = false;
                                     view.refresh_items(cx);
                                 }
@@ -168,13 +220,18 @@ impl StickerBoardTabView {
                                 if removed {
                                     view._refresh_task = None;
                                     view.items.clear();
+                                    view.items.shrink_to_fit();
                                     view.open_ids.clear();
-                                    view.thumbnails.clear(cx);
+                                    view.thumbnails.clear(None, cx);
                                     view.dirty = true;
                                     cx.notify();
                                 } else if added {
-                                    view.dirty = false;
-                                    view.refresh_items(cx);
+                                    if view.sidebar_visible {
+                                        view.dirty = false;
+                                        view.refresh_items(cx);
+                                    } else {
+                                        view.dirty = true;
+                                    }
                                 }
                             })
                             .is_err()
@@ -188,7 +245,10 @@ impl StickerBoardTabView {
                             .update(cx, |view, cx| {
                                 let runtime = cx.global::<AppRuntime>();
                                 view.service = runtime.sticker_board_service();
-                                if runtime.state().config().features().sticker_board() {
+                                view.sidebar_visible = runtime.state().is_sidebar_open();
+                                if view.sidebar_visible
+                                    && runtime.state().config().features().sticker_board()
+                                {
                                     view.dirty = false;
                                     view.refresh_items(cx);
                                 } else {
@@ -389,7 +449,7 @@ impl StickerBoardTabView {
                     tracing::info!(removed, "[sticker-board-ui] cleared sticker board index");
                     view.items.clear();
                     view.open_ids.clear();
-                    view.thumbnails.clear(cx);
+                    view.thumbnails.clear(None, cx);
                     view.status_hint = None;
                     view.event_bus
                         .publish_event(StateEvent::StickerBoardChanged);

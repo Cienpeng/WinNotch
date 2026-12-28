@@ -13,9 +13,9 @@ use crate::classifier::classify_text;
 use crate::hash::hash_with_domain;
 use crate::model::current_time_ms;
 use crate::store_sql::{
-    PreparedItem, SCHEMA_SQL, delete_ids_in_tx, escape_like_pattern, migrate_schema,
-    normalize_source_app, prune_excess_in_tx, query_unpinned_image_paths, remove_orphan_files,
-    row_to_item, upsert_in_tx,
+    PreparedItem, SCHEMA_SQL, SUMMARY_TEXT_MAX_CHARS, delete_ids_in_tx, escape_like_pattern,
+    migrate_schema, normalize_source_app, prune_excess_in_tx, query_unpinned_image_paths,
+    remove_orphan_files, row_to_item, upsert_in_tx,
 };
 use crate::{ClipboardError, ClipboardItem, ClipboardQuery, ContentKind, NewClipboardItem};
 
@@ -255,10 +255,16 @@ impl ClipboardService {
             if total_pruned > 0 {
                 reclaim_sqlite_space_if_fragmented(&conn, FREELIST_RECLAIM_THRESHOLD_PAGES);
             }
+            let text_char_count = prepared
+                .text_content
+                .as_deref()
+                .map(|text| text.chars().count());
             let saved = ClipboardItem {
                 id: upserted.id,
                 kind: prepared.kind,
                 text_content: prepared.text_content,
+                text_char_count,
+                is_text_truncated: false,
                 image_path: upserted.image_path.map(PathBuf::from),
                 image_width: upserted.image_width.and_then(|v| u32::try_from(v).ok()),
                 image_height: upserted.image_height.and_then(|v| u32::try_from(v).ok()),
@@ -309,6 +315,39 @@ impl ClipboardService {
     /// Uses FTS5 (`trigram`) when all query tokens have >= 3 characters and automatically falls
     /// back to escaped `LIKE` when any token has 1–2 characters (supporting CJK single chars).
     pub fn search(&self, query: &ClipboardQuery) -> Result<Vec<ClipboardItem>, ClipboardError> {
+        self.search_inner(query, false)
+    }
+
+    /// Searches clipboard history returning lightweight summary projections (`SUBSTR` up to 512
+    /// chars + exact `LENGTH(text_content)` char count) so large text entries stay out of RAM
+    /// until requested via [`Self::get_text`].
+    pub fn search_summaries(
+        &self,
+        query: &ClipboardQuery,
+    ) -> Result<Vec<ClipboardItem>, ClipboardError> {
+        self.search_inner(query, true)
+    }
+
+    /// Loads the full untruncated `text_content` of a single clipboard entry by `id`.
+    pub fn get_text(&self, id: i64) -> Result<Option<String>, ClipboardError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
+        let text: Option<Option<String>> = conn
+            .prepare_cached("SELECT text_content FROM clipboard_items WHERE id = ?1")
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?
+            .query_row(params![id], |row| row.get(0))
+            .optional()
+            .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+        Ok(text.flatten())
+    }
+
+    fn search_inner(
+        &self,
+        query: &ClipboardQuery,
+        summary_only: bool,
+    ) -> Result<Vec<ClipboardItem>, ClipboardError> {
         let limit = i64::try_from(query.limit.clamp(1, 500)).unwrap_or(500);
         let tokens: Vec<String> = query
             .keyword
@@ -323,11 +362,22 @@ impl ClipboardService {
             .lock()
             .map_err(|_| ClipboardError::Storage("sqlite lock poisoned".to_owned()))?;
 
-        let mut sql = String::from(
-            "SELECT c.id, c.kind, c.text_content, c.image_path, c.image_width, c.image_height,
-                    c.color_rgba, c.content_hash, c.source_app, c.pinned, c.updated_at_ms
-             FROM clipboard_items c",
-        );
+        let mut sql = if summary_only {
+            format!(
+                "SELECT c.id, c.kind, SUBSTR(c.text_content, 1, {SUMMARY_TEXT_MAX_CHARS}),
+                        c.image_path, c.image_width, c.image_height,
+                        c.color_rgba, c.content_hash, c.source_app, c.pinned, c.updated_at_ms,
+                        LENGTH(c.text_content)
+                 FROM clipboard_items c"
+            )
+        } else {
+            String::from(
+                "SELECT c.id, c.kind, c.text_content, c.image_path, c.image_width, c.image_height,
+                        c.color_rgba, c.content_hash, c.source_app, c.pinned, c.updated_at_ms,
+                        LENGTH(c.text_content)
+                 FROM clipboard_items c",
+            )
+        };
         let mut clauses: Vec<String> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
 
@@ -376,7 +426,9 @@ impl ClipboardService {
             .prepare_cached(&sql)
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(values.iter()), row_to_item)
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                row_to_item(row, summary_only)
+            })
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
 
         let mut items = Vec::new();

@@ -69,7 +69,7 @@ pub(super) fn render_leading_badge(
             .items_center()
             .justify_center()
             .child(
-                img(image)
+                img(image.to_source())
                     .w(px(REAL_ICON_SIZE))
                     .h(px(REAL_ICON_SIZE))
                     .object_fit(ObjectFit::Contain)

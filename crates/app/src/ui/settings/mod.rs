@@ -783,7 +783,7 @@ impl Render for SettingsWindow {
             .into_any_element(),
         };
 
-        let mut scroll_body = v_flex()
+        let scroll_body = v_flex()
             .id("settings-scroll-body")
             .flex_1()
             .min_h_0()
@@ -795,13 +795,19 @@ impl Render for SettingsWindow {
             .gap_4()
             .child(content_inner);
 
-        if let Some((is_error, message)) = &self.toast {
+        let toast_banner = self.toast.as_ref().map(|(is_error, message)| {
             let (icon, color) = if *is_error {
                 (IconName::CircleAlert, cx.theme().danger)
             } else {
                 (IconName::CircleCheck, cx.theme().success)
             };
-            scroll_body = scroll_body.child(
+            gpui_kit::div()
+                .w_full()
+                .flex_shrink_0()
+                .px_6()
+                .pb_3()
+                .pt_1()
+                .child(
                 h_flex()
                     .w_full()
                     .items_center()
@@ -816,11 +822,11 @@ impl Render for SettingsWindow {
                     .text_color(color)
                     .child(Icon::new(icon).size_4().text_color(color))
                     .child(message.clone()),
-            );
-        }
+            )
+        });
 
         let close_bus = self.event_bus.clone();
-        let content = v_flex()
+        let mut content = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -834,6 +840,9 @@ impl Render for SettingsWindow {
                 cx,
             ))
             .child(scroll_body);
+        if let Some(banner) = toast_banner {
+            content = content.child(banner);
+        }
 
         h_flex()
             .size_full()

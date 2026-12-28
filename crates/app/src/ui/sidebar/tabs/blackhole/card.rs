@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
 use super::ext_badge::render_ext_badge;
-use super::{BLACKHOLE_TAG_EDIT_KEY_CONTEXT, CancelTagEdit};
+use super::BLACKHOLE_TAG_EDIT_KEY_CONTEXT;
 
 pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -284,6 +284,5 @@ pub(super) fn render_file_card(
         card = card.opacity(0.58);
     }
 
-    let _ = CancelTagEdit;
     card
 }

@@ -166,6 +166,9 @@ async fn show_sidebar_with_tab(target_tab: Option<SidebarTab>, cx: &mut AsyncApp
                             if let Some(tab) = target_tab {
                                 view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
                             } else {
+                                view.update(cx, |sidebar, cx| {
+                                    sidebar.ensure_active_tab(window, cx);
+                                });
                                 view.read(cx).active_focus_handle(cx).focus(window, cx);
                             }
                             window.bounds_changed(cx);
@@ -243,20 +246,28 @@ pub(crate) async fn open_file_lock_with_paths(paths: Vec<PathBuf>, cx: &mut Asyn
     }
 }
 
-/// Hides `sidebar_win` and schedules idle delayed destruction to reclaim D3D11 RAM/VRAM.
+/// Hides `sidebar_win`, flushes tab GPU/item caches, and schedules idle delayed teardown.
 pub(crate) fn hide_sidebar(cx: &mut AsyncApp) {
-    let platform_handle = cx.update(|app_cx| {
-        let active_tab = app_cx
-            .global::<AppRuntime>()
-            .sidebar_window()
+    let (existing, platform_handle) = cx.update(|app_cx| {
+        let existing = app_cx.global::<AppRuntime>().sidebar_window();
+        let active_tab = existing
+            .as_ref()
             .map(|(_, view)| view.read(app_cx).active_tab());
-        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+        let platform_handle = app_cx.update_global::<AppRuntime, _>(|runtime, _| {
             if let Some(tab) = active_tab {
                 runtime.set_last_sidebar_tab(tab);
             }
             runtime.sidebar_platform_handle()
-        })
+        });
+        (existing, platform_handle)
     });
+    if let Some((handle, view)) = existing {
+        cx.update(|app_cx| {
+            let _ = handle.update(app_cx, |_, window, cx| {
+                view.update(cx, |sidebar, cx| sidebar.on_hidden(window, cx));
+            });
+        });
+    }
     if let Some(hwnd) = platform_handle {
         hide_sidebar_window(hwnd);
         schedule_idle_teardown(

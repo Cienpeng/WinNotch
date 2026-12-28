@@ -93,20 +93,6 @@ pub(crate) fn filter_supported_image_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Formats file paths for clipboard copy: single path directly, multiple paths newline-joined.
-#[allow(dead_code)]
-pub(crate) fn format_paths_for_clipboard(paths: &[PathBuf]) -> String {
-    match paths {
-        [] => String::new(),
-        [single] => single.to_string_lossy().into_owned(),
-        many => many
-            .iter()
-            .map(|p| p.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    }
-}
-
 /// Computes baseline logical `(body_width, height)` for the expanded drop hub at `1.0x` scale.
 pub(crate) const fn drop_hub_body_size(slot_count: usize, pet_enabled: bool) -> (f32, f32) {
     let width = match slot_count {
@@ -122,25 +108,9 @@ pub(crate) const fn drop_hub_body_size(slot_count: usize, pet_enabled: bool) -> 
     (width, height)
 }
 
-/// Normalizes a local path for case-insensitive Windows comparison without touching the filesystem.
+/// Normalizes a local path for case-insensitive Windows comparison.
 pub(super) fn normalized_path_key(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
-    let cleaned = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.into_owned()
-    };
-    #[cfg(target_os = "windows")]
-    {
-        cleaned.to_ascii_lowercase()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        cleaned
-    }
+    common::normalize_path_key(path)
 }
 
 /// Short-lived confirmation or warning capsule displayed inside the notch after a drop.

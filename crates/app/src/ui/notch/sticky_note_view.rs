@@ -179,12 +179,24 @@ impl StickyNoteNotchState {
             let speed = (SCROLL_SPEED_PX_S * ui_scale).max(1.0);
             let cycle_secs = START_PAUSE_SECS + cycle_w / speed;
             if let Some(prev) = self.last_tick_at {
-                let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.1);
+                // Allow a single long sleep across the stationary start pause without clamping
+                // it down to 100ms, while keeping active scroll frame deltas tightly bounded.
+                let max_dt = if self.elapsed_secs < START_PAUSE_SECS {
+                    START_PAUSE_SECS + 0.1
+                } else {
+                    0.1
+                };
+                let dt = now.saturating_duration_since(prev).as_secs_f32().min(max_dt);
                 self.elapsed_secs = (self.elapsed_secs + dt).rem_euclid(cycle_secs);
             }
             self.last_tick_at = Some(now);
             self.offset_x = compute_sticky_marquee_offset(cycle_w, self.elapsed_secs, ui_scale);
-            self.ensure_scroll_timer(cx);
+            let next_delay = if self.elapsed_secs < START_PAUSE_SECS {
+                Duration::from_secs_f32((START_PAUSE_SECS - self.elapsed_secs).max(0.033))
+            } else {
+                STICKY_MARQUEE_FRAME_INTERVAL
+            };
+            self.schedule_next_tick(next_delay, cx);
         }
 
         Some(StickyMarqueeFrame {
@@ -198,34 +210,25 @@ impl StickyNoteNotchState {
     }
 
     pub(super) fn on_timer_tick(&mut self) -> bool {
-        if self.active.is_none() || !self.needs_scroll || self._scroll_task.is_none() {
-            self.stop_timer();
+        self._scroll_task = None;
+        if self.active.is_none() || !self.needs_scroll {
+            self.last_tick_at = None;
             return false;
         }
         true
     }
 
-    fn ensure_scroll_timer(&mut self, cx: &mut Context<NotchView>) {
+    fn schedule_next_tick(&mut self, delay: Duration, cx: &mut Context<NotchView>) {
         if self._scroll_task.is_some() {
             return;
         }
         self._scroll_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor()
-                    .timer(STICKY_MARQUEE_FRAME_INTERVAL)
-                    .await;
-                let keep_going = this.update(cx, |view, cx| {
-                    if view.sticky_note_tick() {
-                        cx.notify();
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if !matches!(keep_going, Ok(true)) {
-                    break;
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.sticky_note_tick() {
+                    cx.notify();
                 }
-            }
+            });
         }));
     }
 

@@ -11,6 +11,7 @@ impl SettingsWindow {
         let h_record = cx.entity();
         let h_clear = cx.entity();
         let h_reset = cx.entity();
+        let h_reset_all = cx.entity();
         ShortcutPageCallbacks {
             on_start_record: Box::new(move |id, window, app_cx| {
                 h_record.update(app_cx, |view, cx| {
@@ -25,6 +26,11 @@ impl SettingsWindow {
             on_reset_shortcuts: Box::new(move |app_cx| {
                 h_reset.update(app_cx, |view, cx| {
                     view.reset_shortcuts_to_default(cx);
+                });
+            }),
+            on_reset_all_config: Box::new(move |app_cx| {
+                h_reset_all.update(app_cx, |view, cx| {
+                    view.reset_all_config_to_defaults(cx);
                 });
             }),
         }
@@ -95,6 +101,14 @@ impl SettingsWindow {
                 is_reset: true,
             },
         );
+        cx.notify();
+    }
+
+    /// Cancels any active shortcut recording and resets all settings to factory defaults.
+    pub(super) fn reset_all_config_to_defaults(&mut self, cx: &mut Context<Self>) {
+        self.recording_shortcut = None;
+        self.shortcut_error = None;
+        dispatch_command(&self.event_bus, AppCommand::ResetConfigDefaults);
         cx.notify();
     }
 

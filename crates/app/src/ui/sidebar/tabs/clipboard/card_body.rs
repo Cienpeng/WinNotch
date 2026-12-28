@@ -1,16 +1,16 @@
-use std::sync::Arc;
-
 use clipboard::{ClipboardItem, ContentKind};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, FontWeight, Hsla, Image, IntoElement, ObjectFit, ParentElement as _, Styled as _,
+    App, FontWeight, Hsla, IntoElement, ObjectFit, ParentElement as _, Styled as _,
     StyledImage as _, div, img, px, rgba,
 };
+
+use crate::ui::image_cache::CachedImage;
 
 /// Renders the semantic preview block for a clipboard entry (`Color` / `Code` / `Link` / `Image` / `Text`).
 pub(super) fn render_semantic_body(
     item: &ClipboardItem,
-    thumbnail: Option<Arc<Image>>,
+    thumbnail: Option<CachedImage>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let surface_bg = cx.theme().background.opacity(0.68);
@@ -148,7 +148,7 @@ fn render_link_body(item: &ClipboardItem, link_color: Hsla) -> impl IntoElement 
 
 fn render_image_body(
     item: &ClipboardItem,
-    thumbnail: Option<Arc<Image>>,
+    thumbnail: Option<CachedImage>,
     surface_bg: Hsla,
     border: Hsla,
     muted: Hsla,
@@ -171,7 +171,7 @@ fn render_image_body(
 
     if let Some(image) = thumbnail {
         frame = frame.child(
-            img(image)
+            img(image.to_source())
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .with_fallback(move || {

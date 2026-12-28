@@ -291,6 +291,9 @@ impl NotchView {
             StateEvent::AvoidStageChanged(stage) => {
                 let prev = self.avoid_stage;
                 self.avoid_stage = stage;
+                if !self.is_visually_hidden() {
+                    self.cached_hhmm = win_platform::local_clock_hhmm();
+                }
                 if matches!(
                     stage,
                     NotchAvoidStage::GhostRetracted
@@ -331,6 +334,8 @@ impl NotchView {
                 self.notch_state = state;
                 if state == NotchState::Hidden {
                     self.sticky_note.stop_timer();
+                } else {
+                    self.cached_hhmm = win_platform::local_clock_hhmm();
                 }
                 #[cfg(debug_assertions)]
                 let no_override = self.debug_override.is_none();
@@ -510,13 +515,19 @@ impl NotchView {
         self.agent.toggle_pulse()
     }
 
+    /// Returns `true` when the notch is completely off-screen or hidden so background
+    /// telemetry, agent, lyrics, and clock updates can skip redundant GPUI repaints.
+    pub(super) fn is_visually_hidden(&self) -> bool {
+        self.notch_state == NotchState::Hidden
+            || matches!(
+                self.avoid_stage,
+                NotchAvoidStage::FullscreenHidden | NotchAvoidStage::GhostRetracted
+            )
+    }
+
     pub(super) fn sticky_note_tick(&mut self) -> bool {
-        if matches!(
-            self.avoid_stage,
-            NotchAvoidStage::GhostRetracted
-                | NotchAvoidStage::FullscreenHidden
-                | NotchAvoidStage::HoverExpanded
-        ) || self.notch_state == NotchState::Hidden
+        if self.is_visually_hidden()
+            || self.avoid_stage == NotchAvoidStage::HoverExpanded
             || !self.config.features().sticky_note()
             || !self.spring.is_settled()
         {

@@ -20,21 +20,31 @@ pub(super) use file_lock::FileLockTabView;
 pub(super) use sticker_board::{StickerBoardTabView, init_keybindings as init_sticker_board_keys};
 pub(super) use sticky_note::StickyNoteTabView;
 
-/// Dispatches active tab content for `SidebarView`.
+/// Dispatches active tab content for `SidebarView` using lazily initialized tab entities.
 pub(super) fn render_tab(
     tab: SidebarTab,
-    blackhole_tab: &Entity<BlackholeTabView>,
-    clipboard_tab: &Entity<ClipboardTabView>,
-    sticky_note_tab: &Entity<StickyNoteTabView>,
-    file_lock_tab: &Entity<FileLockTabView>,
-    sticker_board_tab: &Entity<StickerBoardTabView>,
+    blackhole_tab: Option<&Entity<BlackholeTabView>>,
+    clipboard_tab: Option<&Entity<ClipboardTabView>>,
+    sticky_note_tab: Option<&Entity<StickyNoteTabView>>,
+    file_lock_tab: Option<&Entity<FileLockTabView>>,
+    sticker_board_tab: Option<&Entity<StickerBoardTabView>>,
 ) -> AnyElement {
     match tab {
-        SidebarTab::Blackhole => blackhole_tab.clone().into_any_element(),
-        SidebarTab::Clipboard => clipboard_tab.clone().into_any_element(),
-        SidebarTab::StickyNote => sticky_note_tab.clone().into_any_element(),
-        SidebarTab::FileLock => file_lock_tab.clone().into_any_element(),
-        SidebarTab::StickerBoard => sticker_board_tab.clone().into_any_element(),
+        SidebarTab::Blackhole => blackhole_tab
+            .map(|e| e.clone().into_any_element())
+            .unwrap_or_else(|| div().into_any_element()),
+        SidebarTab::Clipboard => clipboard_tab
+            .map(|e| e.clone().into_any_element())
+            .unwrap_or_else(|| div().into_any_element()),
+        SidebarTab::StickyNote => sticky_note_tab
+            .map(|e| e.clone().into_any_element())
+            .unwrap_or_else(|| div().into_any_element()),
+        SidebarTab::FileLock => file_lock_tab
+            .map(|e| e.clone().into_any_element())
+            .unwrap_or_else(|| div().into_any_element()),
+        SidebarTab::StickerBoard => sticker_board_tab
+            .map(|e| e.clone().into_any_element())
+            .unwrap_or_else(|| div().into_any_element()),
     }
 }
 

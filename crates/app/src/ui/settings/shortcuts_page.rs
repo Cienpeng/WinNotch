@@ -20,6 +20,7 @@ pub(super) struct ShortcutPageCallbacks {
     pub(super) on_start_record: StartRecordFn,
     pub(super) on_clear_shortcut: ClearShortcutFn,
     pub(super) on_reset_shortcuts: Box<dyn Fn(&mut App) + 'static>,
+    pub(super) on_reset_all_config: Box<dyn Fn(&mut App) + 'static>,
 }
 
 /// Renders the interactive `快捷键与数据` settings page with click-to-record hotkeys.
@@ -34,11 +35,11 @@ pub(super) fn render_shortcuts_page(
     let features = config.features();
     let shortcuts_cfg = config.shortcuts();
     let bus_open = event_bus.clone();
-    let bus_reset = event_bus.clone();
 
     let on_start_record = Rc::new(callbacks.on_start_record);
     let on_clear_shortcut = Rc::new(callbacks.on_clear_shortcut);
     let on_reset_shortcuts = callbacks.on_reset_shortcuts;
+    let on_reset_all_config = callbacks.on_reset_all_config;
 
     let mut global_card = section_card(cx);
     for id in ShortcutId::GLOBAL_ACTIONS {
@@ -122,9 +123,7 @@ pub(super) fn render_shortcuts_page(
                         .small()
                         .icon(IconName::RotateCw)
                         .label("恢复默认")
-                        .on_click(move |_, _, _| {
-                            dispatch_command(&bus_reset, AppCommand::ResetConfigDefaults);
-                        })
+                        .on_click(move |_, _, cx| on_reset_all_config(cx))
                         .into_any_element(),
                     cx,
                 )),

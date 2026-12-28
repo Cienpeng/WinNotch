@@ -140,6 +140,7 @@ pub struct ResultMeta {
     pub file_size: Option<u64>,
     pub modified_unix_secs: Option<i64>,
     pub is_dir: bool,
+    pub clipboard_id: Option<i64>,
     pub clipboard_kind: Option<String>,
     pub color_rgba: Option<[u8; 4]>,
     pub source_app: Option<String>,

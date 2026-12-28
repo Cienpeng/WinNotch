@@ -1,3 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
@@ -25,9 +28,10 @@ pub(super) fn render_sticky_note_card(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let raw_id = note.id();
-    let pin_id = SharedString::from(format!("sn-pin-{raw_id}"));
-    let del_id = SharedString::from(format!("sn-del-{raw_id}"));
-    let card_id = SharedString::from(format!("sn-card-{raw_id}"));
+    let id_hash = stable_id_hash(raw_id);
+    let pin_id = ("sn-pin", id_hash);
+    let del_id = ("sn-del", id_hash);
+    let card_id = ("sn-card", id_hash);
     let group_name = SharedString::from(format!("sn-grp-{raw_id}"));
 
     let pinned = note.pinned();
@@ -164,4 +168,10 @@ pub(super) fn render_sticky_note_card(
             .child(text),
     )
     .child(actions)
+}
+
+fn stable_id_hash(id: &str) -> usize {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish() as usize
 }

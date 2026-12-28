@@ -87,7 +87,31 @@ impl LauncherView {
                 self.request_close();
             }
             ActionKind::WriteClipboardText(text) => {
-                self.copy_text_and_hide(text, "已写入剪贴板", cx);
+                if text.is_empty()
+                    && let Some(clip_id) = item.meta.clipboard_id
+                    && let Some(svc) = self.clipboard_service.clone()
+                {
+                    let bus = self.event_bus.clone();
+                    self.show_toast("已写入剪贴板", cx);
+                    cx.spawn(async move |_, cx: &mut AsyncApp| {
+                        let full = cx
+                            .background_executor()
+                            .spawn(async move { svc.get_text(clip_id) })
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Some(full_text) = full
+                            && let Ok(rx) = win_platform::write_text_to_clipboard_async(full_text)
+                        {
+                            let _ = rx.await;
+                        }
+                        cx.background_executor().timer(COPY_HIDE_DELAY).await;
+                        let _ = bus.send_command(AppCommand::SetLauncherOpen(false));
+                    })
+                    .detach();
+                } else {
+                    self.copy_text_and_hide(text, "已写入剪贴板", cx);
+                }
             }
             ActionKind::WriteClipboardImage(path) => {
                 let bus = self.event_bus.clone();
@@ -118,6 +142,7 @@ impl LauncherView {
                     let _ = this.update(cx, |view, cx| match res {
                         Ok(count) => {
                             view.show_toast(&format!("已刷新 {count} 个应用"), cx);
+                            view.request_id = view.request_id.wrapping_add(1);
                             view.run_search(cx);
                         }
                         Err(err) => {

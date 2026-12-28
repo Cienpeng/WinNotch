@@ -11,6 +11,7 @@ use launcher::{GroupCount, ResultKind, SearchResult, SearchTab};
 
 use super::icon_cache::AppIconCache;
 use super::icons::render_leading_badge;
+use super::search::MAX_FILE_RESULTS;
 
 pub(super) type RowClickFn = Box<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 pub(super) type ScrollWheelFn = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App) + 'static>;
@@ -46,6 +47,7 @@ pub(super) fn render_result_list(
     group_counts: &[GroupCount],
     selected_index: usize,
     user_selected_list: bool,
+    has_calc_result: bool,
     everything_available: bool,
     file_total_count: usize,
     file_loading_more: bool,
@@ -113,7 +115,8 @@ pub(super) fn render_result_list(
             ));
         }
 
-        let is_selected = idx == selected_index && (user_selected_list || idx == 0);
+        let is_selected =
+            idx == selected_index && (user_selected_list || (idx == 0 && !has_calc_result));
         let handler = on_click.clone();
         let row_id = SharedString::from(format!("launcher-row:{}", item.id));
         let leading = render_leading_badge(item, icon_cache, cx);
@@ -204,6 +207,13 @@ pub(super) fn render_result_list(
     if active_tab == SearchTab::Files {
         if file_loading_more {
             visual_rows.push(render_status_row("正在加载更多文件…", cx));
+        } else if results.len() >= MAX_FILE_RESULTS && results.len() < file_total_count {
+            let msg = format!(
+                "已显示前 {} 条 / 共 {} 条，请输入更精确的关键词",
+                results.len(),
+                file_total_count
+            );
+            visual_rows.push(render_status_row(&msg, cx));
         } else if results.len() < file_total_count {
             let msg = format!(
                 "已加载 {} / 共 {} 条，向下滚动加载更多",

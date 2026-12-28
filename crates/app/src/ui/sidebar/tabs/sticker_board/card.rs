@@ -1,16 +1,18 @@
-use std::sync::Arc;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Image, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
+    App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Window, div, img, px,
 };
 use sticker_board::StickerItem;
 
 use crate::theme::sticky_note_accent;
+use crate::ui::image_cache::CachedImage;
 
 pub(super) type StickerActionFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -23,14 +25,15 @@ pub(super) struct StickerCardHandlers {
 /// Renders one airy pure-white 2-column sticker card with active floating indicator and hover trash.
 pub(super) fn render_sticker_card(
     item: &StickerItem,
-    thumbnail: Option<Arc<Image>>,
+    thumbnail: Option<CachedImage>,
     is_floating: bool,
     handlers: StickerCardHandlers,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let raw_id = &item.id;
-    let card_id = SharedString::from(format!("st-card-{raw_id}"));
-    let del_id = SharedString::from(format!("st-del-{raw_id}"));
+    let id_hash = stable_id_hash(raw_id);
+    let card_id = ("st-card", id_hash);
+    let del_id = ("st-del", id_hash);
     let group_name = SharedString::from(format!("st-grp-{raw_id}"));
 
     let is_dark = cx.theme().is_dark();
@@ -66,7 +69,7 @@ pub(super) fn render_sticker_card(
         SharedString::from(format!("{} · {}", item.label(), item.resolution_label()));
 
     let preview = if let Some(image) = thumbnail {
-        img(image)
+        img(image.to_source())
             .size_full()
             .object_fit(ObjectFit::Contain)
             .with_fallback(move || {
@@ -154,4 +157,10 @@ pub(super) fn render_sticker_card(
     }
 
     card
+}
+
+fn stable_id_hash(id: &str) -> usize {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish() as usize
 }

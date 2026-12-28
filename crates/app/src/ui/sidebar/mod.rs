@@ -34,21 +34,23 @@ pub(crate) fn init_keybindings(cx: &mut App) {
 }
 
 /// Right-docked Acrylic drawer with a left vertical icon rail + settings gear.
+///
+/// Tab views are lazily created on first visit and dropped when their backing feature is disabled.
 pub(crate) struct SidebarView {
     config: AppConfig,
     event_bus: EventBus,
     focus_handle: FocusHandle,
     active_tab: SidebarTab,
-    blackhole_tab: Entity<BlackholeTabView>,
-    clipboard_tab: Entity<ClipboardTabView>,
-    sticky_note_tab: Entity<StickyNoteTabView>,
-    file_lock_tab: Entity<FileLockTabView>,
-    sticker_board_tab: Entity<StickerBoardTabView>,
+    blackhole_tab: Option<Entity<BlackholeTabView>>,
+    clipboard_tab: Option<Entity<ClipboardTabView>>,
+    sticky_note_tab: Option<Entity<StickyNoteTabView>>,
+    file_lock_tab: Option<Entity<FileLockTabView>>,
+    sticker_board_tab: Option<Entity<StickerBoardTabView>>,
     _event_task: Task<()>,
 }
 
 impl SidebarView {
-    /// Initializes `SidebarView` from `AppRuntime` and starts its `EventBus` listener task.
+    /// Initializes `SidebarView` from `AppRuntime`, lazily creating only the active tab entity.
     pub(crate) fn new(
         initial_tab: Option<SidebarTab>,
         window: &mut Window,
@@ -62,24 +64,21 @@ impl SidebarView {
             .unwrap_or_default()
             .resolve_available(config.features())
             .unwrap_or_default();
-        let blackhole_tab = cx.new(|cx| BlackholeTabView::new(window, cx));
-        let clipboard_tab = cx.new(|cx| ClipboardTabView::new(window, cx));
-        let sticky_note_tab = cx.new(|cx| StickyNoteTabView::new(window, cx));
-        let file_lock_tab = cx.new(FileLockTabView::new);
-        let sticker_board_tab = cx.new(StickerBoardTabView::new);
         let event_task = Self::spawn_event_listener(&event_bus, cx);
-        Self {
+        let mut view = Self {
             config,
             event_bus,
             focus_handle: cx.focus_handle(),
             active_tab,
-            blackhole_tab,
-            clipboard_tab,
-            sticky_note_tab,
-            file_lock_tab,
-            sticker_board_tab,
+            blackhole_tab: None,
+            clipboard_tab: None,
+            sticky_note_tab: None,
+            file_lock_tab: None,
+            sticker_board_tab: None,
             _event_task: event_task,
-        }
+        };
+        view.ensure_tab(active_tab, window, cx);
+        view
     }
 
     /// Returns the currently displayed sidebar tab.
@@ -87,16 +86,91 @@ impl SidebarView {
         self.active_tab
     }
 
+    /// Ensures the active tab's entity exists when its feature is enabled.
+    pub(crate) fn ensure_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab(self.active_tab, window, cx);
+    }
+
+    fn ensure_tab(&mut self, tab: SidebarTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !tab.is_enabled(self.config.features()) {
+            return;
+        }
+        match tab {
+            SidebarTab::Blackhole => {
+                if self.blackhole_tab.is_none() {
+                    self.blackhole_tab = Some(cx.new(|cx| BlackholeTabView::new(window, cx)));
+                }
+            }
+            SidebarTab::Clipboard => {
+                if self.clipboard_tab.is_none() {
+                    self.clipboard_tab = Some(cx.new(|cx| ClipboardTabView::new(window, cx)));
+                }
+            }
+            SidebarTab::StickyNote => {
+                if self.sticky_note_tab.is_none() {
+                    self.sticky_note_tab = Some(cx.new(|cx| StickyNoteTabView::new(window, cx)));
+                }
+            }
+            SidebarTab::FileLock => {
+                if self.file_lock_tab.is_none() {
+                    self.file_lock_tab = Some(cx.new(FileLockTabView::new));
+                }
+            }
+            SidebarTab::StickerBoard => {
+                if self.sticker_board_tab.is_none() {
+                    self.sticker_board_tab = Some(cx.new(StickerBoardTabView::new));
+                }
+            }
+        }
+    }
+
+    fn drop_disabled_tabs(&mut self) {
+        let features = self.config.features();
+        if !features.blackhole() {
+            self.blackhole_tab = None;
+        }
+        if !features.clipboard() {
+            self.clipboard_tab = None;
+        }
+        if !features.sticky_note() {
+            self.sticky_note_tab = None;
+        }
+        if !features.file_lock() {
+            self.file_lock_tab = None;
+        }
+        if !features.sticker_board() {
+            self.sticker_board_tab = None;
+        }
+    }
+
+    /// Drops cached GPU textures and transient item lists across all initialized tabs before hiding.
+    pub(crate) fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = &self.blackhole_tab {
+            tab.update(cx, |v, cx| v.on_sidebar_hidden(cx));
+        }
+        if let Some(tab) = &self.clipboard_tab {
+            tab.update(cx, |v, cx| v.on_sidebar_hidden(window, cx));
+        }
+        if let Some(tab) = &self.sticky_note_tab {
+            tab.update(cx, |v, cx| v.on_sidebar_hidden(cx));
+        }
+        if let Some(tab) = &self.sticker_board_tab {
+            tab.update(cx, |v, cx| v.on_sidebar_hidden(window, cx));
+        }
+    }
+
     /// Returns a cloned focus handle for the active tab's preferred input target.
     pub(crate) fn active_focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.active_tab == SidebarTab::StickerBoard {
-            self.sticker_board_tab.read(cx).focus_handle()
+        if self.active_tab == SidebarTab::StickerBoard
+            && let Some(tab) = &self.sticker_board_tab
+        {
+            tab.read(cx).focus_handle()
         } else {
             self.focus_handle.clone()
         }
     }
 
-    /// Switches to `tab` when its backing feature is enabled, updating window focus accordingly.
+    /// Switches to `tab` when its backing feature is enabled, lazily initializing it and updating focus.
     pub(crate) fn select_tab(
         &mut self,
         tab: SidebarTab,
@@ -107,6 +181,7 @@ impl SidebarView {
             return;
         }
         self.active_tab = tab;
+        self.ensure_tab(tab, window, cx);
         let handle = self.active_focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -118,7 +193,10 @@ impl SidebarView {
             return;
         }
         self.active_tab = SidebarTab::FileLock;
-        self.file_lock_tab.update(cx, |tab, cx| {
+        let tab = self
+            .file_lock_tab
+            .get_or_insert_with(|| cx.new(FileLockTabView::new));
+        tab.update(cx, |tab, cx| {
             tab.set_targets(paths, cx);
         });
         cx.notify();
@@ -137,6 +215,7 @@ impl SidebarView {
                                 view.active_tab = next_tab;
                             }
                             view.config = next_config;
+                            view.drop_disabled_tabs();
                             cx.notify();
                         });
                         if updated.is_err() {
@@ -154,6 +233,7 @@ impl SidebarView {
                                 view.active_tab = next_tab;
                             }
                             view.config = next_config;
+                            view.drop_disabled_tabs();
                             cx.notify();
                         });
                         if updated.is_err() {
@@ -194,7 +274,8 @@ impl SidebarView {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_tab(self.active_tab, window, cx);
         let this_entity = cx.entity();
         let settings_bus = self.event_bus.clone();
         let rail = rail::render_rail(
@@ -251,11 +332,11 @@ impl Render for SidebarView {
                     .overflow_hidden()
                     .child(tabs::render_tab(
                         self.active_tab,
-                        &self.blackhole_tab,
-                        &self.clipboard_tab,
-                        &self.sticky_note_tab,
-                        &self.file_lock_tab,
-                        &self.sticker_board_tab,
+                        self.blackhole_tab.as_ref(),
+                        self.clipboard_tab.as_ref(),
+                        self.sticky_note_tab.as_ref(),
+                        self.file_lock_tab.as_ref(),
+                        self.sticker_board_tab.as_ref(),
                     )),
             );
 

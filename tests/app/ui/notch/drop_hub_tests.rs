@@ -125,24 +125,6 @@ fn filter_supported_image_paths_preserves_only_valid_extensions() {
 }
 
 #[test]
-fn format_paths_for_clipboard_handles_empty_single_and_multiple() {
-    assert_eq!(format_paths_for_clipboard(&[]), "");
-
-    let single = [PathBuf::from(r"D:\Work\report.pdf")];
-    assert_eq!(format_paths_for_clipboard(&single), r"D:\Work\report.pdf");
-
-    let multi = [
-        PathBuf::from(r"D:\Work\a.png"),
-        PathBuf::from(r"D:\Work\b.txt"),
-        PathBuf::from(r"D:\Work\folder"),
-    ];
-    assert_eq!(
-        format_paths_for_clipboard(&multi),
-        "D:\\Work\\a.png\nD:\\Work\\b.txt\nD:\\Work\\folder"
-    );
-}
-
-#[test]
 fn drop_hub_body_size_adapts_to_slot_count_and_pet() {
     assert_eq!(
         drop_hub_body_size(1, true),

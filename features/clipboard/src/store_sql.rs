@@ -5,6 +5,7 @@ use rusqlite::{Connection, Transaction, params, params_from_iter};
 use crate::{ClipboardError, ClipboardItem, ContentKind};
 
 pub(super) const CLIPBOARD_SCHEMA_VERSION: i32 = 3;
+pub(super) const SUMMARY_TEXT_MAX_CHARS: usize = 512;
 
 pub(super) const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS clipboard_items (
@@ -371,17 +372,27 @@ pub(super) fn remove_orphan_files(paths: &[PathBuf]) {
     }
 }
 
-pub(super) fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {
+pub(super) fn row_to_item(
+    row: &rusqlite::Row<'_>,
+    summary_only: bool,
+) -> rusqlite::Result<ClipboardItem> {
     let kind_str: String = row.get(1)?;
+    let text_content: Option<String> = row.get(2)?;
     let image_path_str: Option<String> = row.get(3)?;
     let width_i64: Option<i64> = row.get(4)?;
     let height_i64: Option<i64> = row.get(5)?;
     let color_i64: Option<i64> = row.get(6)?;
     let pinned_i64: i64 = row.get(9)?;
+    let char_count_i64: Option<i64> = row.get(11)?;
+    let text_char_count = char_count_i64.and_then(|v| usize::try_from(v).ok());
+    let is_text_truncated =
+        summary_only && text_char_count.is_some_and(|len| len > SUMMARY_TEXT_MAX_CHARS);
     Ok(ClipboardItem {
         id: row.get(0)?,
         kind: ContentKind::from_db(&kind_str),
-        text_content: row.get(2)?,
+        text_content,
+        text_char_count,
+        is_text_truncated,
         image_path: image_path_str.map(PathBuf::from),
         image_width: width_i64.and_then(|v| u32::try_from(v).ok()),
         image_height: height_i64.and_then(|v| u32::try_from(v).ok()),

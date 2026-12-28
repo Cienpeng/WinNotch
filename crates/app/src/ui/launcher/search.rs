@@ -17,7 +17,7 @@ const EVERYTHING_DEBOUNCE: Duration = Duration::from_millis(40);
 const CLIPBOARD_SEARCH_DEBOUNCE: Duration = Duration::from_millis(70);
 pub(super) const LOAD_MORE_THRESHOLD_ITEMS: usize = 5;
 const LOAD_MORE_THRESHOLD_PX: f32 = 220.0;
-const MAX_FILE_RESULTS: usize = 300;
+pub(super) const MAX_FILE_RESULTS: usize = 300;
 
 impl LauncherView {
     pub(super) fn on_query_changed(&mut self, query: String, cx: &mut Context<Self>) {
@@ -28,6 +28,8 @@ impl LauncherView {
         self.file_total_count = 0;
         self.file_loading_more = false;
         self._file_more_task = None;
+        self.file_hits.clear();
+        self.clipboard_hits.clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
 
         let has_query = !self.query.trim().is_empty();
@@ -106,12 +108,15 @@ impl LauncherView {
                 }
                 let res = cx
                     .background_executor()
-                    .spawn(async move { clipboard_service.search(&cb_query) })
+                    .spawn(async move { clipboard_service.search_summaries(&cb_query) })
                     .await;
-                let Ok(items) = res else {
-                    return;
+                let hits: Vec<SearchResult> = match res {
+                    Ok(items) => items.into_iter().map(clipboard_to_result).collect(),
+                    Err(err) => {
+                        tracing::warn!(?err, "[launcher] clipboard search failed");
+                        Vec::new()
+                    }
                 };
-                let hits: Vec<SearchResult> = items.into_iter().map(clipboard_to_result).collect();
                 let _ = this.update(cx, |view, cx| {
                     if view.request_id != req_id {
                         return;
@@ -133,22 +138,24 @@ impl LauncherView {
                 if !still_current {
                     return;
                 }
-                let Ok(status) = client.search_page(trimmed, 0, TAB_LIMIT_FILES as u32).await
-                else {
-                    return;
-                };
+                let status_res = client.search_page(trimmed, 0, TAB_LIMIT_FILES as u32).await;
                 let _ = this.update(cx, |view, cx| {
                     if view.request_id != req_id {
                         return;
                     }
-                    match status {
-                        EverythingStatus::Available { hits, total_count } => {
+                    match status_res {
+                        Ok(EverythingStatus::Available { hits, total_count }) => {
                             view.everything_available = true;
                             view.file_total_count = (total_count as usize).max(hits.len());
                             view.file_hits = hits.into_iter().map(everything_to_result).collect();
                         }
-                        EverythingStatus::Unavailable => {
+                        Ok(EverythingStatus::Unavailable) => {
                             view.everything_available = false;
+                            view.file_total_count = 0;
+                            view.file_hits.clear();
+                        }
+                        Err(err) => {
+                            tracing::warn!(?err, "[launcher] Everything search failed");
                             view.file_total_count = 0;
                             view.file_hits.clear();
                         }
@@ -294,7 +301,11 @@ fn clipboard_to_result(item: ClipboardItem) -> SearchResult {
         }
         _ => {
             let preview = item.preview_text(1, 80).replace('\n', " ");
-            let text = item.text_content.unwrap_or_default();
+            let text = if item.is_text_truncated {
+                String::new()
+            } else {
+                item.text_content.unwrap_or_default()
+            };
             (
                 preview,
                 ActionKind::WriteClipboardText(text),
@@ -311,6 +322,7 @@ fn clipboard_to_result(item: ClipboardItem) -> SearchResult {
         path: None,
         score: 0,
         meta: ResultMeta {
+            clipboard_id: Some(item.id),
             clipboard_kind: Some(item.kind.as_str().to_owned()),
             color_rgba: item.color_rgba,
             source_app: item.source_app,

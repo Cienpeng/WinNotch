@@ -366,3 +366,43 @@ fn migrates_v2_schema_and_backfills_image_size_bytes() {
     drop(service);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn search_summaries_truncates_long_text_while_preserving_char_count_and_full_get_text() {
+    let dir = make_temp_dir("summary");
+    let service = ClipboardService::open_in_memory(&dir).expect("open store");
+
+    let long_text = format!("标题行\n{}", "汉".repeat(1_200));
+    let saved = service
+        .upsert(NewClipboardItem::Text {
+            text: long_text.clone(),
+            source_app: Some("Notepad".to_owned()),
+        })
+        .expect("upsert long text");
+
+    let summaries = service
+        .search_summaries(&ClipboardQuery::new())
+        .expect("search summaries");
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[0];
+    assert_eq!(summary.id, saved.id);
+    assert!(summary.is_text_truncated);
+    assert_eq!(summary.char_count(), long_text.chars().count());
+    assert_eq!(
+        summary
+            .text_content
+            .as_deref()
+            .expect("summary text")
+            .chars()
+            .count(),
+        512
+    );
+
+    let full = service
+        .get_text(saved.id)
+        .expect("get_text succeeds")
+        .expect("full text present");
+    assert_eq!(full, long_text);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -6,7 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, AsyncApp, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle,
+    IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, WindowControlArea, actions, div,
     point, px, transparent_black,
 };
@@ -33,8 +33,8 @@ pub(crate) fn init_keybindings(cx: &mut App) {
 
 /// Centered single-instance scrollable full-text preview window for long clipboard entries.
 pub(crate) struct ClipboardDetailWindow {
-    raw_text: String,
-    display_text: String,
+    raw_text: SharedString,
+    display_text: SharedString,
     char_count: usize,
     event_bus: EventBus,
     focus_handle: FocusHandle,
@@ -46,8 +46,8 @@ pub(crate) struct ClipboardDetailWindow {
 impl ClipboardDetailWindow {
     pub(crate) fn new(text: String, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
-            raw_text: String::new(),
-            display_text: String::new(),
+            raw_text: SharedString::default(),
+            display_text: SharedString::default(),
             char_count: 0,
             event_bus: cx.global::<AppRuntime>().event_bus(),
             focus_handle: cx.focus_handle(),
@@ -70,8 +70,15 @@ impl ClipboardDetailWindow {
 
     fn apply_text(&mut self, text: String) {
         self.char_count = text.chars().count();
-        self.display_text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.raw_text = text;
+        if text.contains('\r') {
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            self.raw_text = SharedString::from(text);
+            self.display_text = SharedString::from(normalized);
+        } else {
+            let shared = SharedString::from(text);
+            self.display_text = shared.clone();
+            self.raw_text = shared;
+        }
         self.copied = false;
         self._copy_feedback_task = None;
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
@@ -84,7 +91,7 @@ impl ClipboardDetailWindow {
     }
 
     fn copy_full_text(&mut self, cx: &mut Context<Self>) {
-        let payload = self.raw_text.clone();
+        let payload = self.raw_text.to_string();
         self._copy_feedback_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             let Ok(rx) = win_platform::write_text_to_clipboard_async(payload) else {
                 return;

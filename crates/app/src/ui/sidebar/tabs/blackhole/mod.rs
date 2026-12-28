@@ -94,6 +94,16 @@ impl BlackholeTabView {
         view
     }
 
+    pub(in crate::ui::sidebar) fn on_sidebar_hidden(&mut self, _cx: &mut Context<Self>) {
+        self.sidebar_visible = false;
+        self._refresh_task = None;
+        self.editing_tag_id = None;
+        self.pending_drag = None;
+        self.files.clear();
+        self.files.shrink_to_fit();
+        self.dirty = true;
+    }
+
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {
         let mut rx = event_bus.subscribe();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
@@ -103,7 +113,13 @@ impl BlackholeTabView {
                     | Ok(StateEvent::BlackholeCountChanged(_)) => {
                         if this
                             .update(cx, |view, cx| {
-                                if view.sidebar_visible {
+                                let enabled = cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .blackhole();
+                                if view.sidebar_visible && enabled {
                                     view.refresh_files(cx);
                                 } else {
                                     view.dirty = true;
@@ -118,6 +134,15 @@ impl BlackholeTabView {
                         if this
                             .update(cx, |view, cx| {
                                 view.sidebar_visible = true;
+                                if !cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .blackhole()
+                                {
+                                    return;
+                                }
                                 if view.dirty {
                                     view.dirty = false;
                                     view.refresh_files(cx);
@@ -132,9 +157,8 @@ impl BlackholeTabView {
                     }
                     Ok(StateEvent::SidebarVisibilityChanged(false)) => {
                         if this
-                            .update(cx, |view, _| {
-                                view.sidebar_visible = false;
-                                view.editing_tag_id = None;
+                            .update(cx, |view, cx| {
+                                view.on_sidebar_hidden(cx);
                             })
                             .is_err()
                         {
@@ -150,7 +174,10 @@ impl BlackholeTabView {
                                     view.copied_feedback = None;
                                     view.pending_drag = None;
                                     view.editing_tag_id = None;
+                                    view.files.clear();
+                                    view.files.shrink_to_fit();
                                     view.dirty = true;
+                                    cx.notify();
                                 } else if view.dirty && view.sidebar_visible {
                                     view.dirty = false;
                                     view.refresh_files(cx);

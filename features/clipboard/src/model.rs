@@ -52,6 +52,8 @@ pub struct ClipboardItem {
     pub id: i64,
     pub kind: ContentKind,
     pub text_content: Option<String>,
+    pub text_char_count: Option<usize>,
+    pub is_text_truncated: bool,
     pub image_path: Option<PathBuf>,
     pub image_width: Option<u32>,
     pub image_height: Option<u32>,
@@ -70,12 +72,15 @@ impl ClipboardItem {
 
     /// Returns total Unicode scalar characters in `text_content`, or `0` for image entries.
     pub fn char_count(&self) -> usize {
-        self.text_content
-            .as_deref()
-            .map_or(0, |text| text.chars().count())
+        self.text_char_count.unwrap_or_else(|| {
+            self.text_content
+                .as_deref()
+                .map_or(0, |text| text.chars().count())
+        })
     }
 
-    /// Builds a clean multi-line preview trimmed to `max_lines` and `max_chars_per_line`.
+    /// Builds a clean multi-line preview trimmed to `max_lines` and `max_chars_per_line`
+    /// without allocating a full line array over large documents.
     pub fn preview_text(&self, max_lines: usize, max_chars_per_line: usize) -> String {
         let Some(raw) = self.text_content.as_deref() else {
             return String::new();
@@ -84,36 +89,42 @@ impl ClipboardItem {
             return String::new();
         }
 
-        let lines: Vec<&str> = raw.lines().collect();
-        let start = lines
-            .iter()
-            .position(|line| !line.trim().is_empty())
-            .unwrap_or(0);
-        let end = lines
-            .iter()
-            .rposition(|line| !line.trim().is_empty())
-            .map_or(start, |idx| idx + 1);
-        let trimmed = &lines[start..end];
-        if trimmed.is_empty() {
+        let mut collected: Vec<&str> = Vec::with_capacity(max_lines);
+        let mut pending_blanks = 0usize;
+        let mut has_more_lines = false;
+        for line in raw.lines().skip_while(|line| line.trim().is_empty()) {
+            if line.trim().is_empty() {
+                pending_blanks += 1;
+                continue;
+            }
+            while pending_blanks > 0 && collected.len() < max_lines {
+                collected.push("");
+                pending_blanks -= 1;
+            }
+            if collected.len() >= max_lines {
+                has_more_lines = true;
+                break;
+            }
+            collected.push(line);
+        }
+        if collected.is_empty() {
             return raw.trim().to_owned();
         }
 
         let mut out = String::new();
-        let take = trimmed.len().min(max_lines);
-        for (idx, line) in trimmed.iter().take(take).enumerate() {
+        for (idx, line) in collected.iter().enumerate() {
             if idx > 0 {
                 out.push('\n');
             }
             let line = line.trim_end();
-            if line.chars().count() > max_chars_per_line {
-                let truncated: String = line.chars().take(max_chars_per_line).collect();
-                out.push_str(&truncated);
+            if let Some((byte_end, _)) = line.char_indices().nth(max_chars_per_line) {
+                out.push_str(&line[..byte_end]);
                 out.push('…');
             } else {
                 out.push_str(line);
             }
         }
-        if trimmed.len() > max_lines {
+        if has_more_lines || (self.is_text_truncated && collected.len() >= max_lines) {
             out.push_str("\n…");
         }
         out

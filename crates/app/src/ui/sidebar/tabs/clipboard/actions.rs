@@ -21,7 +21,7 @@ impl ClipboardTabView {
             cx.background_executor().timer(SEARCH_DEBOUNCE_DELAY).await;
             let result = cx
                 .background_executor()
-                .spawn(async move { service.search(&query) })
+                .spawn(async move { service.search_summaries(&query) })
                 .await;
             let _ = this.update(cx, |view, cx| match result {
                 Ok(items) => {
@@ -49,7 +49,7 @@ impl ClipboardTabView {
         self._refresh_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             let result = cx
                 .background_executor()
-                .spawn(async move { service.search(&query) })
+                .spawn(async move { service.search_summaries(&query) })
                 .await;
             let _ = this.update(cx, |view, cx| match result {
                 Ok(items) => {
@@ -126,10 +126,47 @@ impl ClipboardTabView {
         .detach();
     }
 
+    pub(super) fn open_detail_by_id(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(item) = self.items.iter().find(|it| it.id == id).cloned() else {
+            return;
+        };
+        if !item.is_text_truncated {
+            if let Some(text) = item.text_content
+                && let Err(err) = self
+                    .event_bus
+                    .send_command(AppCommand::OpenClipboardDetail(text))
+            {
+                tracing::warn!(?err, id, "[clipboard-ui] failed to open text detail window");
+            }
+            return;
+        }
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        let event_bus = self.event_bus.clone();
+        let fallback = item.text_content;
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let full = cx
+                .background_executor()
+                .spawn(async move { service.get_text(id) })
+                .await
+                .ok()
+                .flatten()
+                .or(fallback);
+            if let Some(text) = full
+                && let Err(err) = event_bus.send_command(AppCommand::OpenClipboardDetail(text))
+            {
+                tracing::warn!(?err, id, "[clipboard-ui] failed to open text detail window");
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn select_item_by_id(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(item) = self.items.iter().find(|it| it.id == id).cloned() else {
             return;
         };
+        let service = self.service.clone();
         let event_bus = self.event_bus.clone();
         self._writeback_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             let write_result = match item.kind {
@@ -159,8 +196,31 @@ impl ClipboardTabView {
                     }
                 }
                 _ => {
-                    let Some(text) = item.text_content else {
-                        return;
+                    let text = if item.is_text_truncated {
+                        let Some(svc) = service else {
+                            return;
+                        };
+                        match cx
+                            .background_executor()
+                            .spawn(async move { svc.get_text(id) })
+                            .await
+                        {
+                            Ok(Some(full)) => full,
+                            Ok(None) => return,
+                            Err(err) => {
+                                tracing::warn!(
+                                    ?err,
+                                    id,
+                                    "[clipboard-ui] failed to load full text for writeback"
+                                );
+                                return;
+                            }
+                        }
+                    } else {
+                        let Some(text) = item.text_content else {
+                            return;
+                        };
+                        text
                     };
                     match win_platform::write_text_to_clipboard_async(text) {
                         Ok(rx) => match rx.await {

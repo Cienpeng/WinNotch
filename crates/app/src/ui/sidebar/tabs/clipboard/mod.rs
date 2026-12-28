@@ -5,7 +5,7 @@ mod filter_bar;
 mod thumbnails;
 
 use clipboard::{ClipboardItem, ClipboardQuery, ClipboardService};
-use core_state::{AppCommand, EventBus, EventRecvError, StateEvent};
+use core_state::{EventBus, EventRecvError, StateEvent};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{IconName, v_flex};
@@ -78,13 +78,31 @@ impl ClipboardTabView {
         view
     }
 
-    pub(super) fn apply_loaded_thumbnails(
+    pub(in crate::ui::sidebar) fn on_sidebar_hidden(
         &mut self,
-        loaded: Vec<DecodedPngThumbnail>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.thumbnails.apply_loaded(loaded, cx);
-        cx.notify();
+        self.sidebar_visible = false;
+        self._refresh_task = None;
+        self.items.clear();
+        self.items.shrink_to_fit();
+        self.thumbnails.clear(Some(window), cx);
+        self.dirty = true;
+    }
+
+    pub(super) fn apply_loaded_thumbnails(
+        &mut self,
+        wave: u64,
+        loaded: Vec<DecodedPngThumbnail>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.thumbnails.apply_loaded(wave, loaded, cx) {
+            cx.notify();
+            true
+        } else {
+            false
+        }
     }
 
     fn spawn_event_listener(event_bus: &EventBus, cx: &mut Context<Self>) -> Task<()> {
@@ -95,7 +113,13 @@ impl ClipboardTabView {
                     Ok(StateEvent::ClipboardHistoryChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                if view.sidebar_visible {
+                                let enabled = cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .clipboard();
+                                if view.sidebar_visible && enabled {
                                     view.refresh_items(cx);
                                 } else {
                                     view.dirty = true;
@@ -110,6 +134,15 @@ impl ClipboardTabView {
                         if this
                             .update(cx, |view, cx| {
                                 view.sidebar_visible = true;
+                                if !cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .clipboard()
+                                {
+                                    return;
+                                }
                                 if view.dirty {
                                     view.dirty = false;
                                     view.refresh_items(cx);
@@ -127,7 +160,11 @@ impl ClipboardTabView {
                         if this
                             .update(cx, |view, cx| {
                                 view.sidebar_visible = false;
-                                view.thumbnails.clear(cx);
+                                view._refresh_task = None;
+                                view.items.clear();
+                                view.items.shrink_to_fit();
+                                view.thumbnails.clear(None, cx);
+                                view.dirty = true;
                             })
                             .is_err()
                         {
@@ -141,8 +178,11 @@ impl ClipboardTabView {
                                     view._refresh_task = None;
                                     view._writeback_task = None;
                                     view.copied_item_id = None;
-                                    view.thumbnails.clear(cx);
+                                    view.items.clear();
+                                    view.items.shrink_to_fit();
+                                    view.thumbnails.clear(None, cx);
                                     view.dirty = true;
+                                    cx.notify();
                                 } else if view.dirty && view.sidebar_visible {
                                     view.dirty = false;
                                     view.refresh_items(cx);
@@ -163,7 +203,8 @@ impl ClipboardTabView {
                                 if removed {
                                     view._refresh_task = None;
                                     view.items.clear();
-                                    view.thumbnails.clear(cx);
+                                    view.items.shrink_to_fit();
+                                    view.thumbnails.clear(None, cx);
                                     view.dirty = true;
                                     cx.notify();
                                 } else if added {
@@ -266,21 +307,7 @@ impl Render for ClipboardTabView {
                             })),
                             on_view_detail: Box::new(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(text) = this
-                                    .items
-                                    .iter()
-                                    .find(|it| it.id == id)
-                                    .and_then(|it| it.text_content.clone())
-                                    && let Err(err) = this
-                                        .event_bus
-                                        .send_command(AppCommand::OpenClipboardDetail(text))
-                                {
-                                    tracing::warn!(
-                                        ?err,
-                                        id,
-                                        "[clipboard-ui] failed to open text detail window"
-                                    );
-                                }
+                                this.open_detail_by_id(id, cx);
                             })),
                             on_toggle_pin: Box::new(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

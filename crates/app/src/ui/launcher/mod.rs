@@ -239,7 +239,7 @@ impl LauncherView {
         self.toast_message = None;
         self.query.clear();
         self.reset_transient_results(true);
-        self.icon_cache.clear(cx);
+        self.icon_cache.clear(Some(window), cx);
         self.query_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -339,6 +339,7 @@ impl LauncherView {
         }
         self.blackhole_service = bh;
         if self.is_visible && !self.query.trim().is_empty() && (ev_added || cb_added) {
+            self.request_id = self.request_id.wrapping_add(1);
             self.run_search(cx);
         }
     }
@@ -407,6 +408,7 @@ impl Render for LauncherView {
                 &self.group_counts,
                 self.selected_index,
                 self.user_selected_list,
+                self.calc_result.is_some(),
                 self.everything_available,
                 self.file_total_count,
                 self.file_loading_more,

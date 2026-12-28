@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::HashSet;
 
-use gpui_kit::{App, AsyncApp, Context, Image, ImageFormat};
+use gpui_kit::{App, AsyncApp, Context, ImageFormat, Task, Window};
 use sticker_board::{StickerItem, StickerSource};
 
-use crate::ui::image_cache::{detect_image_format, downsample_if_needed};
+use crate::ui::image_cache::{
+    CachedImage, DecodedImage, ImageCache, decode_to_render_image, detect_image_format,
+};
 
 use super::StickerBoardTabView;
 
@@ -14,76 +15,64 @@ const MAX_CACHED_ENTRIES: usize = 48;
 const MAX_CACHED_BYTES: usize = 24 * 1024 * 1024;
 const BATCH_SIZE: usize = 4;
 
-pub(super) type LoadedStickerThumb = (String, Option<(ImageFormat, Vec<u8>)>);
+pub(super) type LoadedStickerThumb = (String, Option<DecodedImage>);
 
-enum ThumbEntry {
-    Loading,
-    Ready { image: Arc<Image>, est_bytes: usize },
-    Failed,
+/// Bounded LRU ID-keyed texture cache for sidebar sticker previews with cancellable loading.
+pub(super) struct StickerThumbCache {
+    inner: ImageCache<String>,
+    load_gen: u64,
+    load_task: Option<Task<()>>,
 }
 
-/// Bounded LRU ID-keyed texture cache for sidebar sticker previews.
-#[derive(Default)]
-pub(super) struct StickerThumbCache {
-    entries: HashMap<String, ThumbEntry>,
-    lru_order: VecDeque<String>,
-    current_est_bytes: usize,
+impl Default for StickerThumbCache {
+    fn default() -> Self {
+        Self {
+            inner: ImageCache::new(MAX_CACHED_ENTRIES, MAX_CACHED_BYTES),
+            load_gen: 0,
+            load_task: None,
+        }
+    }
 }
 
 impl StickerThumbCache {
-    pub(super) fn get(&mut self, id: &str) -> Option<Arc<Image>> {
-        match self.entries.get(id) {
-            Some(ThumbEntry::Ready { image, .. }) => {
-                let image = image.clone();
-                self.touch_lru(id);
-                Some(image)
-            }
-            _ => None,
-        }
+    pub(super) fn get(&mut self, id: &str) -> Option<CachedImage> {
+        self.inner.get(id)
     }
 
     pub(super) fn prune_unused(&mut self, active_ids: &HashSet<String>, cx: &mut App) {
-        let stale: Vec<String> = self
-            .entries
-            .keys()
-            .filter(|id| !active_ids.contains(*id))
-            .cloned()
-            .collect();
-        for id in stale {
-            self.remove_entry(&id, cx);
-        }
-        self.lru_order.retain(|id| self.entries.contains_key(id));
+        self.inner.prune_unused(active_ids, cx);
     }
 
-    pub(super) fn clear(&mut self, cx: &mut App) {
-        for (_, entry) in self.entries.drain() {
-            if let ThumbEntry::Ready { image, .. } = entry {
-                image.remove_asset(cx);
-            }
-        }
-        self.lru_order.clear();
-        self.current_est_bytes = 0;
+    pub(super) fn clear(&mut self, window: Option<&mut Window>, cx: &mut App) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        self.load_task = None;
+        self.inner.clear(window, cx);
     }
 
+    /// Loads at most the top `MAX_CACHED_ENTRIES` sticker thumbnails so bottom entries never
+    /// evict top visible cards from the LRU cache.
     pub(super) fn ensure_loaded(
         &mut self,
         items: &[StickerItem],
         cx: &mut Context<StickerBoardTabView>,
     ) {
+        let limit = self.inner.max_entries();
         let pending: Vec<(String, StickerSource)> = items
             .iter()
-            .filter(|item| !self.entries.contains_key(&item.id))
+            .take(limit)
+            .filter(|item| !self.inner.contains(&item.id))
             .map(|item| (item.id.clone(), item.source.clone()))
             .collect();
         if pending.is_empty() {
             return;
         }
         for (id, _) in &pending {
-            self.entries.insert(id.clone(), ThumbEntry::Loading);
-            self.touch_lru(id);
+            self.inner.mark_loading(id.clone());
         }
 
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let wave = self.load_gen;
+        self.load_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
             for chunk in pending.chunks(BATCH_SIZE) {
                 let batch = chunk.to_vec();
                 let loaded: Vec<LoadedStickerThumb> = cx
@@ -96,83 +85,38 @@ impl StickerThumbCache {
                     })
                     .await;
 
-                if this
-                    .update(cx, |view, cx| {
-                        view.apply_loaded_thumbnails(loaded, cx);
+                let keep_going = this.update(cx, |view, cx| {
+                    if view.apply_loaded_thumbnails(wave, loaded, cx) {
                         cx.notify();
-                    })
-                    .is_err()
-                {
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !matches!(keep_going, Ok(true)) {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
-    pub(super) fn apply_loaded(&mut self, loaded: Vec<LoadedStickerThumb>, cx: &mut App) {
+    pub(super) fn apply_loaded(
+        &mut self,
+        wave: u64,
+        loaded: Vec<LoadedStickerThumb>,
+        cx: &mut App,
+    ) -> bool {
+        if self.load_gen != wave {
+            return false;
+        }
         for (id, payload) in loaded {
-            if !matches!(self.entries.get(&id), Some(ThumbEntry::Loading)) {
-                continue;
-            }
-            match payload {
-                Some((format, bytes)) if !bytes.is_empty() => {
-                    let est_bytes = (THUMB_MAX_SIDE_PX as usize)
-                        .saturating_mul(THUMB_MAX_SIDE_PX as usize)
-                        .saturating_mul(4)
-                        .max(bytes.len());
-                    let image = Arc::new(Image::from_bytes(format, bytes));
-                    self.entries
-                        .insert(id.clone(), ThumbEntry::Ready { image, est_bytes });
-                    self.current_est_bytes = self.current_est_bytes.saturating_add(est_bytes);
-                    self.touch_lru(&id);
-                    self.evict_over_budget(cx);
-                }
-                _ => {
-                    self.entries.insert(id.clone(), ThumbEntry::Failed);
-                    self.touch_lru(&id);
-                    self.evict_over_budget(cx);
-                }
-            }
+            self.inner.commit(id, payload, cx);
         }
-    }
-
-    fn touch_lru(&mut self, id: &str) {
-        if self.lru_order.back().map(String::as_str) == Some(id) {
-            return;
-        }
-        self.lru_order.retain(|existing| existing.as_str() != id);
-        self.lru_order.push_back(id.to_owned());
-    }
-
-    fn remove_entry(&mut self, id: &str, cx: &mut App) {
-        if let Some(ThumbEntry::Ready { image, est_bytes }) = self.entries.remove(id) {
-            self.current_est_bytes = self.current_est_bytes.saturating_sub(est_bytes);
-            image.remove_asset(cx);
-        }
-    }
-
-    fn evict_over_budget(&mut self, cx: &mut App) {
-        let mut skipped_loading = 0usize;
-        while self.entries.len() > MAX_CACHED_ENTRIES || self.current_est_bytes > MAX_CACHED_BYTES {
-            let Some(oldest) = self.lru_order.pop_front() else {
-                break;
-            };
-            if matches!(self.entries.get(&oldest), Some(ThumbEntry::Loading)) {
-                self.lru_order.push_back(oldest);
-                skipped_loading += 1;
-                if skipped_loading >= self.lru_order.len() {
-                    break;
-                }
-                continue;
-            }
-            skipped_loading = 0;
-            self.remove_entry(&oldest, cx);
-        }
+        true
     }
 }
 
-fn decode_thumbnail(source: StickerSource) -> Option<(ImageFormat, Vec<u8>)> {
+fn decode_thumbnail(source: StickerSource) -> Option<DecodedImage> {
     match source {
         StickerSource::FilePath(path) => {
             let meta = std::fs::metadata(&path).ok()?;
@@ -181,13 +125,11 @@ fn decode_thumbnail(source: StickerSource) -> Option<(ImageFormat, Vec<u8>)> {
             }
             let bytes = std::fs::read(&path).ok()?;
             let format = detect_image_format(&bytes)?;
-            let (fmt, compact) = downsample_if_needed(format, bytes, THUMB_MAX_SIDE_PX);
-            (!compact.is_empty()).then_some((fmt, compact))
+            decode_to_render_image(format, &bytes, THUMB_MAX_SIDE_PX)
         }
         StickerSource::MemoryPng(bytes) => {
-            let (fmt, compact) =
-                downsample_if_needed(ImageFormat::Png, bytes.as_ref().clone(), THUMB_MAX_SIDE_PX);
-            (!compact.is_empty()).then_some((fmt, compact))
+            // Decode directly from borrowed Arc<Vec<u8>> without cloning the full PNG buffer.
+            decode_to_render_image(ImageFormat::Png, bytes.as_slice(), THUMB_MAX_SIDE_PX)
         }
     }
 }
