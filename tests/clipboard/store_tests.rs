@@ -248,7 +248,10 @@ fn set_limits_counts_text_only_pruning() {
     }
 
     let pruned = service.set_limits(2, 1024 * 1024).expect("shrink text cap");
-    assert_eq!(pruned, 3, "text-only eviction must report deleted row count");
+    assert_eq!(
+        pruned, 3,
+        "text-only eviction must report deleted row count"
+    );
     assert_eq!(service.count().expect("count"), 2);
 
     let _ = fs::remove_dir_all(&dir);
@@ -359,8 +362,13 @@ fn migrates_v2_schema_and_backfills_image_size_bytes() {
     fs::remove_file(&img1).expect("remove img1");
     fs::remove_file(&img2).expect("remove img2");
 
-    let pruned = service.set_limits(10, 80).expect("prune by backfilled size");
-    assert_eq!(pruned, 1, "must prune oldest image using backfilled image_size_bytes");
+    let pruned = service
+        .set_limits(10, 80)
+        .expect("prune by backfilled size");
+    assert_eq!(
+        pruned, 1,
+        "must prune oldest image using backfilled image_size_bytes"
+    );
     assert_eq!(service.count().expect("remaining count"), 1);
 
     drop(service);

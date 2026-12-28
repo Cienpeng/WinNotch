@@ -189,7 +189,10 @@ impl StickyNoteNotchState {
                 } else {
                     0.1
                 };
-                let dt = now.saturating_duration_since(prev).as_secs_f32().min(max_dt);
+                let dt = now
+                    .saturating_duration_since(prev)
+                    .as_secs_f32()
+                    .min(max_dt);
                 self.elapsed_secs = (self.elapsed_secs + dt).rem_euclid(cycle_secs);
             }
             self.last_tick_at = Some(now);

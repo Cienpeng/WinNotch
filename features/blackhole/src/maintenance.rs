@@ -37,8 +37,10 @@ pub(crate) fn migrate_schema(conn: &Connection) -> Result<(), BlackholeError> {
         conn.execute("ALTER TABLE stashed_files ADD COLUMN tag TEXT", [])
             .map_err(|err| BlackholeError::Storage(err.to_string()))?;
     }
-    conn.execute_batch(&format!("PRAGMA user_version = {BLACKHOLE_SCHEMA_VERSION};"))
-        .map_err(|err| BlackholeError::Storage(err.to_string()))?;
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {BLACKHOLE_SCHEMA_VERSION};"
+    ))
+    .map_err(|err| BlackholeError::Storage(err.to_string()))?;
     Ok(())
 }
 

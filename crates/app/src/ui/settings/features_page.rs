@@ -68,7 +68,10 @@ pub(super) fn render_features_page(
     let sticker_board_footer = {
         let bus = event_bus.clone();
         let meta = match stats.sticker_board_count {
-            Some(count) => format!("{count} 张 · {}", format_file_size(stats.sticker_board_bytes)),
+            Some(count) => format!(
+                "{count} 张 · {}",
+                format_file_size(stats.sticker_board_bytes)
+            ),
             None => "统计中…".to_owned(),
         };
         usage_row("clear-sticker-board", meta, cx, move || {
@@ -124,6 +127,7 @@ pub(super) fn render_features_page(
                 Button::new("refresh-everything-status")
                     .ghost()
                     .xsmall()
+                    .rounded(px(8.0))
                     .icon(IconName::RefreshCw)
                     .label("刷新")
                     .on_click(move |_, _, cx| on_refresh_stats(cx)),
@@ -265,6 +269,7 @@ fn inline_number_row(
             div().w(px(120.0)).flex_shrink_0().child(
                 NumberInput::new(state)
                     .xsmall()
+                    .rounded(px(9.0))
                     .disabled(disabled)
                     .accessibility_label(accessibility_label)
                     .suffix(

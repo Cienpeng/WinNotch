@@ -117,7 +117,9 @@ pub async fn read_thumbnail_async(
 ) -> Result<Option<Arc<[u8]>>, MediaSmtcError> {
     let stream = tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reference.OpenReadAsync()?)
         .await
-        .map_err(|_| MediaSmtcError::WinRtError("SMTC thumbnail OpenReadAsync timed out".to_owned()))??;
+        .map_err(|_| {
+            MediaSmtcError::WinRtError("SMTC thumbnail OpenReadAsync timed out".to_owned())
+        })??;
     let declared_size = stream.Size().unwrap_or(0);
     if declared_size > MAX_THUMBNAIL_BYTES as u64 {
         tracing::debug!(
@@ -138,18 +140,17 @@ pub async fn read_thumbnail_async(
 
     while out.len() < MAX_THUMBNAIL_BYTES {
         let remaining = (MAX_THUMBNAIL_BYTES - out.len()).min(CHUNK_SIZE as usize) as u32;
-        let loaded = match tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reader.LoadAsync(remaining)?)
-            .await
-        {
-            Ok(res) => res?,
-            Err(_) => {
-                let _ = reader.Close();
-                let _ = stream.Close();
-                return Err(MediaSmtcError::WinRtError(
-                    "SMTC thumbnail LoadAsync timed out".to_owned(),
-                ));
-            }
-        };
+        let loaded =
+            match tokio::time::timeout(THUMBNAIL_IO_TIMEOUT, reader.LoadAsync(remaining)?).await {
+                Ok(res) => res?,
+                Err(_) => {
+                    let _ = reader.Close();
+                    let _ = stream.Close();
+                    return Err(MediaSmtcError::WinRtError(
+                        "SMTC thumbnail LoadAsync timed out".to_owned(),
+                    ));
+                }
+            };
         if loaded == 0 {
             break;
         }

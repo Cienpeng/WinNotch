@@ -9,8 +9,8 @@ use gpui_kit::{
 use crate::ui::common::ClickCallback;
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
-use super::ext_badge::render_ext_badge;
 use super::BLACKHOLE_TAG_EDIT_KEY_CONTEXT;
+use super::ext_badge::render_ext_badge;
 
 pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 

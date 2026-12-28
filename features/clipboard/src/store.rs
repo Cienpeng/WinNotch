@@ -463,14 +463,14 @@ impl ClipboardService {
                 "UPDATE clipboard_items SET pinned = CASE WHEN pinned = 0 THEN 1 ELSE 0 END WHERE id = ?1 RETURNING pinned",
             )
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-        let pinned_i64: i64 = stmt
-            .query_row(params![id], |row| row.get(0))
-            .map_err(|err| match err {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    ClipboardError::InvalidInput(format!("clipboard item {id} not found"))
-                }
-                other => ClipboardError::Storage(other.to_string()),
-            })?;
+        let pinned_i64: i64 =
+            stmt.query_row(params![id], |row| row.get(0))
+                .map_err(|err| match err {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        ClipboardError::InvalidInput(format!("clipboard item {id} not found"))
+                    }
+                    other => ClipboardError::Storage(other.to_string()),
+                })?;
         Ok(pinned_i64 != 0)
     }
 

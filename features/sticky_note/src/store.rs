@@ -116,7 +116,12 @@ impl StickyNoteService {
                 "INSERT INTO sticky_notes (id, text, pinned, created_at, sort_order)
                  VALUES (?1, ?2, 0, ?3, ?4)",
             )?
-            .execute(params![note.id(), note.text(), created_at as i64, next_order])?;
+            .execute(params![
+                note.id(),
+                note.text(),
+                created_at as i64,
+                next_order
+            ])?;
             tx.commit()?;
             Ok::<_, StickyNoteError>(())
         })?;

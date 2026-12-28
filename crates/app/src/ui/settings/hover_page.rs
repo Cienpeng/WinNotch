@@ -1,10 +1,10 @@
 use core_state::{AppCommand, AppConfig, EventBus, HoverAction};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{App, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px};
 
-use super::components::{BadgeTone, page_header, section_card, status_badge};
+use super::components::{BadgeTone, calm_checkbox, page_header, section_card, status_badge};
 use super::dispatch_command;
+use super::palette::{icon_charcoal, icon_muted};
 
 /// Renders the `刘海快捷栏` settings page linked automatically to `FeatureToggles`.
 pub(super) fn render_hover_page(
@@ -12,6 +12,7 @@ pub(super) fn render_hover_page(
     event_bus: &EventBus,
     cx: &App,
 ) -> impl IntoElement {
+    let is_dark = cx.theme().is_dark();
     let features = config.features();
     let mut card = section_card(cx);
     for (idx, action) in HoverAction::ALL.into_iter().enumerate() {
@@ -19,6 +20,11 @@ pub(super) fn render_hover_page(
         let selected = config.hover().is_selected(action);
         let bus = event_bus.clone();
         let icon = action_icon(action);
+        let icon_fg = if available {
+            icon_charcoal(is_dark)
+        } else {
+            icon_muted(is_dark)
+        };
 
         let mut row = h_flex()
             .w_full()
@@ -46,36 +52,28 @@ pub(super) fn render_hover_page(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap_3()
+                .gap(px(10.0))
+                .child(calm_checkbox(
+                    ("hover-action", idx),
+                    selected,
+                    !available,
+                    action.label(),
+                    cx,
+                    move |next| {
+                        dispatch_command(
+                            &bus,
+                            AppCommand::SetHoverActionEnabled {
+                                action,
+                                enabled: next,
+                            },
+                        );
+                    },
+                ))
                 .child(
-                    Checkbox::new(("hover-action", idx))
-                        .checked(selected)
-                        .disabled(!available)
-                        .on_click(move |next, _, _| {
-                            dispatch_command(
-                                &bus,
-                                AppCommand::SetHoverActionEnabled {
-                                    action,
-                                    enabled: *next,
-                                },
-                            );
-                        }),
-                )
-                .child(
-                    div()
-                        .w(px(28.0))
-                        .h(px(28.0))
+                    Icon::new(icon)
+                        .size(px(15.5))
                         .flex_shrink_0()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().secondary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(icon).size_4().text_color(if available {
-                            cx.theme().foreground
-                        } else {
-                            cx.theme().muted_foreground
-                        })),
+                        .text_color(icon_fg),
                 )
                 .child(title_row),
         );

@@ -32,9 +32,15 @@ pub(super) fn render_general_page(
         .child(
             section_card(cx).child(setting_row(
                 "开机自启",
-                toggle_switch("set-autostart", config.auto_start(), false, move |next| {
-                    dispatch_command(&bus_autostart, AppCommand::SetAutoStart(next));
-                })
+                toggle_switch(
+                    "set-autostart",
+                    config.auto_start(),
+                    false,
+                    cx,
+                    move |next| {
+                        dispatch_command(&bus_autostart, AppCommand::SetAutoStart(next));
+                    },
+                )
                 .into_any_element(),
                 cx,
             )),
@@ -43,21 +49,28 @@ pub(super) fn render_general_page(
             section_card(cx)
                 .child(setting_row(
                     "暗色模式",
-                    toggle_switch("set-dark-mode", config.dark_mode(), false, move |next| {
-                        dispatch_command(&bus_dark_mode, AppCommand::SetDarkMode(next));
-                    })
+                    toggle_switch(
+                        "set-dark-mode",
+                        config.dark_mode(),
+                        false,
+                        cx,
+                        move |next| {
+                            dispatch_command(&bus_dark_mode, AppCommand::SetDarkMode(next));
+                        },
+                    )
                     .into_any_element(),
                     cx,
                 ))
                 .child(setting_row(
                     "顶部防冲突模式",
-                    mode_select("set-avoid", "顶部防冲突模式", avoid_mode_select)
+                    mode_select("set-avoid", "顶部防冲突模式", avoid_mode_select, cx)
                         .into_any_element(),
                     cx,
                 ))
                 .child(setting_row(
                     "无音乐待机形态",
-                    mode_select("set-idle", "无音乐待机形态", idle_mode_select).into_any_element(),
+                    mode_select("set-idle", "无音乐待机形态", idle_mode_select, cx)
+                        .into_any_element(),
                     cx,
                 ))
                 .child(setting_row(
@@ -73,6 +86,7 @@ pub(super) fn render_general_page(
                     "set-ignore-browser",
                     config.ignore_browser_sessions(),
                     false,
+                    cx,
                     move |next| {
                         dispatch_command(&bus_browser, AppCommand::SetIgnoreBrowserSessions(next));
                     },

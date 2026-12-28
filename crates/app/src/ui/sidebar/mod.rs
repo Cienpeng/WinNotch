@@ -225,8 +225,7 @@ impl SidebarView {
                     Err(EventRecvError::Lagged(skipped)) => {
                         tracing::warn!(skipped, "[sidebar] EventBus lagged; resyncing config");
                         let updated = this.update(cx, |view, cx| {
-                            let next_config =
-                                cx.global::<AppRuntime>().state().config().clone();
+                            let next_config = cx.global::<AppRuntime>().state().config().clone();
                             if let Some(next_tab) =
                                 view.active_tab.resolve_available(next_config.features())
                             {

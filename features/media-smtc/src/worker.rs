@@ -777,7 +777,9 @@ mod win_impl {
             Err(std_mpsc::RecvTimeoutError::Timeout) => Err(MediaSmtcError::WinRtError(
                 "SMTC worker startup timed out".to_owned(),
             )),
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(MediaSmtcError::WorkerDisconnected),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                Err(MediaSmtcError::WorkerDisconnected)
+            }
         }
     }
 }

@@ -115,9 +115,10 @@ fn find_ascii_ci_u16(haystack: &[u16], needle_lower_ascii: &[u8]) -> Option<usiz
     haystack
         .windows(needle_lower_ascii.len())
         .position(|window| {
-            window.iter().zip(needle_lower_ascii.iter()).all(|(&u, &b)| {
-                u <= 0x7F && (u as u8).to_ascii_lowercase() == b
-            })
+            window
+                .iter()
+                .zip(needle_lower_ascii.iter())
+                .all(|(&u, &b)| u <= 0x7F && (u as u8).to_ascii_lowercase() == b)
         })
 }
 
@@ -141,7 +142,9 @@ fn parse_hex_u32_u16(units: &[u16]) -> Option<u32> {
 /// Zero-allocation parser for a UTF-16 Windows PDH GPU Engine instance name such as
 /// `pid_1234_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D`.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-pub(crate) fn parse_gpu_engine_instance_utf16(units: &[u16]) -> Option<(AdapterLuid, EngineTypeKey)> {
+pub(crate) fn parse_gpu_engine_instance_utf16(
+    units: &[u16],
+) -> Option<(AdapterLuid, EngineTypeKey)> {
     const LUID_PREFIX: &[u8] = b"luid_0x";
     const ENGTYPE_PREFIX: &[u8] = b"engtype_";
 

@@ -81,14 +81,20 @@ pub(crate) fn spawn_command_loop(mut cmd_rx: CommandReceiver, cx: &mut App) {
                     }
                     // Run modal OLE DoDragDrop in a detached UI task so `spawn_command_loop`
                     // remains responsive to incoming commands while Win32 pumps nested messages.
-                    cx.spawn(async move |_: &mut AsyncApp| match win_platform::start_file_drag(&paths) {
-                        Ok(outcome) => tracing::info!(
-                            ?outcome,
-                            count = paths.len(),
-                            "[blackhole] drag-out finished"
-                        ),
-                        Err(err) => {
-                            tracing::warn!(?err, count = paths.len(), "[blackhole] drag-out failed")
+                    cx.spawn(async move |_: &mut AsyncApp| {
+                        match win_platform::start_file_drag(&paths) {
+                            Ok(outcome) => tracing::info!(
+                                ?outcome,
+                                count = paths.len(),
+                                "[blackhole] drag-out finished"
+                            ),
+                            Err(err) => {
+                                tracing::warn!(
+                                    ?err,
+                                    count = paths.len(),
+                                    "[blackhole] drag-out failed"
+                                )
+                            }
                         }
                     })
                     .detach();

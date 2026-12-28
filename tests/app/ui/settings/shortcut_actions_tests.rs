@@ -34,8 +34,7 @@ fn recovers_shift_and_digit_when_windows_gpui_folds_shift_into_symbol() {
     }
 
     // Bare Shift+2 folded into "@" with no modifiers still restores Shift+2
-    let shift_only =
-        compose_shortcut_from_keystroke(&ks(Modifiers::none(), "@")).expect("shift+2");
+    let shift_only = compose_shortcut_from_keystroke(&ks(Modifiers::none(), "@")).expect("shift+2");
     assert_eq!(
         ParsedShortcut::parse(&shift_only)
             .expect("valid shift+2")

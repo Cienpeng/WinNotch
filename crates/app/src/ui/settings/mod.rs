@@ -1,10 +1,12 @@
 mod agent_actions;
 mod agent_card;
 mod components;
+mod controls;
 mod features_page;
 mod general_page;
 mod hover_page;
 mod inputs;
+mod palette;
 mod pet_card;
 mod shortcut_actions;
 mod shortcuts_page;
@@ -26,7 +28,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions, px,
 };
 
 use crate::state::AppRuntime;
@@ -34,6 +36,7 @@ use components::window_header_bar;
 use inputs::{
     ModeOption, ModeSelectState, build_mode_select, sanitize_decimal_only, sanitize_digits_only,
 };
+use palette::canvas_bg;
 use stats::CacheStats;
 
 const SETTINGS_KEY_CONTEXT: &str = "Settings";
@@ -466,10 +469,22 @@ impl Render for SettingsWindow {
             .child(content_inner);
 
         let toast_banner = self.toast.as_ref().map(|(is_error, message)| {
-            let (icon, color) = if *is_error {
-                (IconName::CircleAlert, cx.theme().danger)
+            let is_dark = cx.theme().is_dark();
+            let (icon, bg, color) = if *is_error {
+                let (_, _, fg) = palette::danger_colors(is_dark);
+                (IconName::CircleAlert, gpui_kit::rgba(0xEF44_441A), fg)
+            } else if is_dark {
+                (
+                    IconName::CircleCheck,
+                    gpui_kit::rgba(0x10B9_8126),
+                    gpui_kit::rgba(0x34D3_99FF).into(),
+                )
             } else {
-                (IconName::CircleCheck, cx.theme().success)
+                (
+                    IconName::CircleCheck,
+                    gpui_kit::rgba(0x10B9_811A),
+                    gpui_kit::rgba(0x0478_57FF).into(),
+                )
             };
             gpui_kit::div()
                 .w_full()
@@ -478,21 +493,20 @@ impl Render for SettingsWindow {
                 .pb_3()
                 .pt_1()
                 .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(cx.theme().radius)
-                    .bg(color.opacity(0.12))
-                    .border_1()
-                    .border_color(color.opacity(0.3))
-                    .text_xs()
-                    .text_color(color)
-                    .child(Icon::new(icon).size_4().text_color(color))
-                    .child(message.clone()),
-            )
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(12.0))
+                        .bg(bg)
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(Icon::new(icon).size_4().text_color(color))
+                        .child(message.clone()),
+                )
         });
 
         let close_bus = self.event_bus.clone();
@@ -500,11 +514,7 @@ impl Render for SettingsWindow {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(if cx.theme().is_dark() {
-                cx.theme().background
-            } else {
-                gpui_kit::rgba(0xF9F9_F9FF).into()
-            })
+            .bg(canvas_bg(cx.theme().is_dark()))
             .child(window_header_bar(
                 move || dispatch_command(&close_bus, AppCommand::CloseSettings),
                 cx,

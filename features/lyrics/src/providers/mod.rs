@@ -113,7 +113,11 @@ where
                 list
             }
             Err(err) => {
-                tracing::debug!(provider = provider_tag, ?err, "[lyrics] keyword search failed, continuing fallback");
+                tracing::debug!(
+                    provider = provider_tag,
+                    ?err,
+                    "[lyrics] keyword search failed, continuing fallback"
+                );
                 last_err = Some(err);
                 continue;
             }
@@ -132,16 +136,18 @@ where
                 Ok(Some(valid)) => return Ok(Some(valid)),
                 Ok(None) => {}
                 Err(err) => {
-                    tracing::debug!(provider = provider_tag, ?err, "[lyrics] candidate fetch failed, trying next");
+                    tracing::debug!(
+                        provider = provider_tag,
+                        ?err,
+                        "[lyrics] candidate fetch failed, trying next"
+                    );
                     last_err = Some(err);
                 }
             }
         }
     }
     if attempts == 0 {
-        if !any_search_ok
-            && let Some(err) = last_err
-        {
+        if !any_search_ok && let Some(err) = last_err {
             return Err(err);
         }
         tracing::debug!(title = %query.title.trim(), "[lyrics/{provider_tag}] no matching song found");

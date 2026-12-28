@@ -60,8 +60,12 @@ impl MediaSnapshot {
         let source_app_id = source_app_id.into();
         let title = title.into();
         let artist = artist.into();
-        let track_fingerprint =
-            Arc::from(thumbnail::track_fingerprint(&source_app_id, &title, &artist, ""));
+        let track_fingerprint = Arc::from(thumbnail::track_fingerprint(
+            &source_app_id,
+            &title,
+            &artist,
+            "",
+        ));
         Self {
             source_app_id,
             title,

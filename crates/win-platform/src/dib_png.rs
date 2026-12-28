@@ -141,9 +141,7 @@ pub(crate) fn dib_byte_len(width: u32, height: u32) -> Result<usize, WinPlatform
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
         .and_then(|bytes| bytes.checked_add(BITMAPINFOHEADER_SIZE))
-        .ok_or_else(|| {
-            WinPlatformError::PlatformCallFailed("DIB buffer size overflow".to_owned())
-        })
+        .ok_or_else(|| WinPlatformError::PlatformCallFailed("DIB buffer size overflow".to_owned()))
 }
 
 /// Writes a 32-bit bottom-up `CF_DIB` (`BITMAPINFOHEADER` + BGRA pixels) directly into `dst`.

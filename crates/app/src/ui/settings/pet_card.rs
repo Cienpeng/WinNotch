@@ -11,6 +11,7 @@ use crate::ui::pet_canvas::render_pet_canvas;
 
 use super::components::{feature_card_header, section_card, toggle_switch};
 use super::dispatch_command;
+use super::palette::{icon_tile_bg, nav_divider};
 
 /// Renders the `桌面宠物` feature card with expandable music-slot toggle and live skin preview grid.
 pub(super) fn render_pet_feature_card(
@@ -32,6 +33,10 @@ pub(super) fn render_pet_feature_card(
     ));
 
     if enabled {
+        let is_dark = cx.theme().is_dark();
+        let accent = cx.theme().primary;
+        let tile_bg = icon_tile_bg(is_dark);
+        let tile_border = nav_divider(is_dark);
         let music_bus = event_bus.clone();
         let skins = all_skins();
         let skin_grid = h_flex()
@@ -49,22 +54,18 @@ pub(super) fn render_pet_feature_card(
                     .w(px(96.0))
                     .px_2()
                     .py_2()
-                    .rounded(cx.theme().radius)
+                    .rounded(px(12.0))
                     .cursor_pointer()
                     .border_1()
-                    .border_color(if is_selected {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().border
-                    })
+                    .border_color(if is_selected { accent } else { tile_border })
                     .bg(if is_selected {
-                        cx.theme().primary.opacity(0.10)
+                        accent.opacity(if is_dark { 0.16 } else { 0.08 })
                     } else {
-                        cx.theme().secondary
+                        tile_bg
                     })
-                    .hover(|s| {
-                        s.border_color(cx.theme().primary.opacity(0.75))
-                            .bg(cx.theme().secondary_hover)
+                    .hover(move |s| {
+                        s.border_color(accent.opacity(0.65))
+                            .bg(accent.opacity(if is_dark { 0.12 } else { 0.06 }))
                     })
                     .flex()
                     .flex_col()
@@ -88,7 +89,7 @@ pub(super) fn render_pet_feature_card(
                                 FontWeight::NORMAL
                             })
                             .text_color(if is_selected {
-                                cx.theme().primary
+                                accent
                             } else {
                                 cx.theme().foreground
                             })
@@ -119,6 +120,7 @@ pub(super) fn render_pet_feature_card(
                         "pet-show-in-music",
                         show_in_music,
                         false,
+                        cx,
                         move |next| {
                             dispatch_command(&music_bus, AppCommand::SetPetShowInMusic(next));
                         },

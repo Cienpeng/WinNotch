@@ -228,7 +228,9 @@ impl ClipboardTabView {
                                 let runtime = cx.global::<AppRuntime>();
                                 view.service = runtime.clipboard_service();
                                 view.sidebar_visible = runtime.state().is_sidebar_open();
-                                if view.sidebar_visible && runtime.state().config().features().clipboard() {
+                                if view.sidebar_visible
+                                    && runtime.state().config().features().clipboard()
+                                {
                                     view.dirty = false;
                                     view.refresh_items(cx);
                                 } else {

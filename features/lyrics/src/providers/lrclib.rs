@@ -140,7 +140,11 @@ impl LrcLibProvider {
                     r
                 }
                 Err(err) => {
-                    tracing::debug!(keyword, ?err, "[lyrics/lrclib] /api/search JSON parse error");
+                    tracing::debug!(
+                        keyword,
+                        ?err,
+                        "[lyrics/lrclib] /api/search JSON parse error"
+                    );
                     last_err = Some(provider_err(err));
                     continue;
                 }
@@ -179,9 +183,7 @@ impl LrcLibProvider {
             }
             tracing::debug!(%status, keyword, total, "[lyrics/lrclib] /api/search miss");
         }
-        if !any_ok
-            && let Some(err) = last_err
-        {
+        if !any_ok && let Some(err) = last_err {
             return Err(err);
         }
         Ok(None)

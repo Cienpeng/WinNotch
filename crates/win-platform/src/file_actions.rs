@@ -75,7 +75,11 @@ pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> Result<usize, WinPlatformEr
                 WinPlatformError::PlatformCallFailed("GlobalLock returned null".to_owned())
             })?;
             unsafe {
-                core::ptr::copy_nonoverlapping(payload.as_ptr(), locked.as_mut_ptr(), payload.len());
+                core::ptr::copy_nonoverlapping(
+                    payload.as_ptr(),
+                    locked.as_mut_ptr(),
+                    payload.len(),
+                );
             }
         }
 

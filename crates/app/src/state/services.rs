@@ -143,7 +143,9 @@ impl AppRuntime {
     }
 
     /// Removes and returns SMTC and lyric controllers for off-thread shutdown/teardown.
-    pub(crate) fn take_media_services(&mut self) -> (Option<SmtcController>, Option<LyricController>) {
+    pub(crate) fn take_media_services(
+        &mut self,
+    ) -> (Option<SmtcController>, Option<LyricController>) {
         self.last_lyric_request = None;
         self.live_media = media_smtc::MediaSessionState::NoSession;
         (self.media_controller.take(), self.lyric_controller.take())

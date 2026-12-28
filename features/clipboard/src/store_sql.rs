@@ -135,7 +135,9 @@ pub(super) fn migrate_schema(conn: &mut Connection) -> Result<(), ClipboardError
             )
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|err| ClipboardError::Storage(err.to_string()))?;
         let mut out = Vec::new();
         for row in rows {
@@ -147,9 +149,8 @@ pub(super) fn migrate_schema(conn: &mut Connection) -> Result<(), ClipboardError
     let backfilled: Vec<(i64, i64)> = missing_sizes
         .into_iter()
         .map(|(id, path)| {
-            let size = std::fs::metadata(&path).map_or(0_i64, |m| {
-                i64::try_from(m.len()).unwrap_or(i64::MAX)
-            });
+            let size = std::fs::metadata(&path)
+                .map_or(0_i64, |m| i64::try_from(m.len()).unwrap_or(i64::MAX));
             (id, size)
         })
         .collect();
@@ -168,8 +169,10 @@ pub(super) fn migrate_schema(conn: &mut Connection) -> Result<(), ClipboardError
     }
     tx.execute_batch(CREATE_IMAGE_PARTIAL_INDEX_SQL)
         .map_err(|err| ClipboardError::Storage(err.to_string()))?;
-    tx.execute_batch(&format!("PRAGMA user_version = {CLIPBOARD_SCHEMA_VERSION};"))
-        .map_err(|err| ClipboardError::Storage(err.to_string()))?;
+    tx.execute_batch(&format!(
+        "PRAGMA user_version = {CLIPBOARD_SCHEMA_VERSION};"
+    ))
+    .map_err(|err| ClipboardError::Storage(err.to_string()))?;
     tx.commit()
         .map_err(|err| ClipboardError::Storage(err.to_string()))?;
     Ok(())
@@ -319,10 +322,7 @@ pub(super) fn prune_excess_in_tx(
 }
 
 /// Batch-deletes `clipboard_items` rows by ID in chunks to eliminate N+1 `DELETE` roundtrips.
-pub(super) fn delete_ids_in_tx(
-    tx: &Transaction<'_>,
-    ids: &[i64],
-) -> Result<usize, ClipboardError> {
+pub(super) fn delete_ids_in_tx(tx: &Transaction<'_>, ids: &[i64]) -> Result<usize, ClipboardError> {
     const CHUNK_SIZE: usize = 100;
     let mut deleted = 0usize;
     for chunk in ids.chunks(CHUNK_SIZE) {

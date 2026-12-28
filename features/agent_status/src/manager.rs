@@ -86,9 +86,8 @@ impl AgentStatusManager {
         let done_dur = self.done_display_dur;
         let stale_dur = self.stale_working_dur;
         let waiting_dur = stale_dur.saturating_mul(2);
-        self.sessions.retain(|_, entry| {
-            is_entry_alive(entry, now, done_dur, stale_dur, waiting_dur)
-        });
+        self.sessions
+            .retain(|_, entry| is_entry_alive(entry, now, done_dur, stale_dur, waiting_dur));
         self.sessions.len() != before
     }
 

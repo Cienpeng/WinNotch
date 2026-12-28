@@ -144,8 +144,5 @@ pub fn count_table_readonly(db_path: &Path, table_name: &str) -> Option<usize> {
 }
 
 fn is_safe_identifier(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }

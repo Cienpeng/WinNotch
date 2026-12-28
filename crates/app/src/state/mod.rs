@@ -203,7 +203,8 @@ impl AppRuntime {
             lyric_ctrl.request_track(fp.clone(), build_track_query(snapshot));
             last_lyric_request = Some((fp, snapshot.duration_ms()));
         }
-        let launcher_apps_indexed = state.config().features().launcher() && launcher_service.is_some();
+        let launcher_apps_indexed =
+            state.config().features().launcher() && launcher_service.is_some();
         Self {
             state,
             event_bus,
@@ -298,10 +299,7 @@ impl AppRuntime {
 
     /// Installs a newly started loopback Agent HTTP server if `agent_status` is still enabled
     /// on the matching port; otherwise returns it so the caller can stop it off-thread.
-    pub(crate) fn install_agent_server(
-        &mut self,
-        server: AgentServer,
-    ) -> Result<(), AgentServer> {
+    pub(crate) fn install_agent_server(&mut self, server: AgentServer) -> Result<(), AgentServer> {
         let expected_enabled = !self.quitting && self.state.config().features().agent_status();
         let expected_port = self.state.config().agent().port();
         if !expected_enabled || server.port() != expected_port {

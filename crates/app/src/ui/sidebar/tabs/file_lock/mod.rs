@@ -84,7 +84,12 @@ impl FileLockTabView {
                         tracing::warn!(skipped, "[file-lock-ui] EventBus lagged; resyncing");
                         if this
                             .update(cx, |view, cx| {
-                                if !cx.global::<AppRuntime>().state().config().features().file_lock()
+                                if !cx
+                                    .global::<AppRuntime>()
+                                    .state()
+                                    .config()
+                                    .features()
+                                    .file_lock()
                                 {
                                     view.scan_generation = view.scan_generation.wrapping_add(1);
                                     view._scan_task = None;

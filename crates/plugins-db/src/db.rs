@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use common::sqlite::{SqlitePragmaOptions, apply_pragmas, reclaim_sqlite_space, reclaim_sqlite_space_if_fragmented};
+use common::sqlite::{
+    SqlitePragmaOptions, apply_pragmas, reclaim_sqlite_space, reclaim_sqlite_space_if_fragmented,
+};
 use rusqlite::Connection;
 use thiserror::Error;
 

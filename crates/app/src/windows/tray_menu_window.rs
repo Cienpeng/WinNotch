@@ -103,7 +103,8 @@ pub(crate) async fn show_tray_menu(
             {
                 tracing::warn!(?err, "failed to configure tray_menu_win HWND styles");
             }
-            let submenu_on_right = present_tray_menu_hwnd(hwnd, cursor_x, cursor_y).unwrap_or(false);
+            let submenu_on_right =
+                present_tray_menu_hwnd(hwnd, cursor_x, cursor_y).unwrap_or(false);
             cx.update(|app_cx| {
                 app_cx.update_global::<AppRuntime, _>(|runtime, _| {
                     runtime.set_tray_menu_open(true, None);
@@ -245,9 +246,8 @@ fn open_tray_menu_window(
             false
         });
         let view = cx.new(|cx| TrayMenuView::new(window, cx));
-        let root = cx.new(|cx| {
-            gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black())
-        });
+        let root = cx
+            .new(|cx| gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black()));
         (view, root)
     })
 }

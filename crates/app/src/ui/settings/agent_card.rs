@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use super::components::{BadgeTone, feature_card_header, section_card, status_badge};
+use super::palette::icon_tile_bg;
 
 type AgentActionFn = Box<dyn Fn(AgentKind, &mut App) + 'static>;
 
@@ -69,6 +70,7 @@ pub(super) fn render_agent_card(
                         Button::new("agent-hooks-refresh")
                             .ghost()
                             .xsmall()
+                            .rounded(px(8.0))
                             .disabled(busy)
                             .icon(IconName::RefreshCw)
                             .label("刷新")
@@ -78,6 +80,7 @@ pub(super) fn render_agent_card(
                         Button::new("agent-hooks-install-all")
                             .outline()
                             .xsmall()
+                            .rounded(px(8.0))
                             .disabled(busy)
                             .label("全部写入")
                             .on_click(move |_, _, cx| on_install_all(cx)),
@@ -86,6 +89,7 @@ pub(super) fn render_agent_card(
                         Button::new("agent-hooks-remove-all")
                             .ghost()
                             .xsmall()
+                            .rounded(px(8.0))
                             .disabled(busy)
                             .label("全部清除")
                             .on_click(move |_, _, cx| on_remove_all(cx)),
@@ -114,8 +118,8 @@ pub(super) fn render_agent_card(
                 .min_h(px(34.0))
                 .px_2p5()
                 .py_1()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().secondary.opacity(0.45))
+                .rounded(px(10.0))
+                .bg(icon_tile_bg(cx.theme().is_dark()))
                 .items_center()
                 .justify_between()
                 .gap_3()
@@ -143,6 +147,7 @@ pub(super) fn render_agent_card(
                             Button::new(SharedString::from(format!("agent-install-{id_prefix}")))
                                 .outline()
                                 .xsmall()
+                                .rounded(px(8.0))
                                 .disabled(busy || !can_install)
                                 .label("写入")
                                 .on_click(move |_, _, cx| install_cb(agent, cx)),
@@ -151,6 +156,7 @@ pub(super) fn render_agent_card(
                             Button::new(SharedString::from(format!("agent-remove-{id_prefix}")))
                                 .ghost()
                                 .xsmall()
+                                .rounded(px(8.0))
                                 .disabled(busy || !can_remove)
                                 .label("清除")
                                 .on_click(move |_, _, cx| remove_cb(agent, cx)),

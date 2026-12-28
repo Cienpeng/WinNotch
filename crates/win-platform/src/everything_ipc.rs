@@ -344,7 +344,10 @@ fn create_message_window() -> Option<WindowGuard> {
     ) {
         Ok(guard) => guard,
         Err(err) => {
-            tracing::warn!(?err, "[everything-ipc] failed to create HWND_MESSAGE window");
+            tracing::warn!(
+                ?err,
+                "[everything-ipc] failed to create HWND_MESSAGE window"
+            );
             return None;
         }
     };

@@ -123,7 +123,9 @@ fn server_handles_expect_100_chunked_413_and_slowloris_stop() {
         stream.read_to_string(&mut resp).expect("read 200");
         assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
 
-        let ev = rx.recv_timeout(Duration::from_secs(1)).expect("expect event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("expect event");
         assert_eq!(ev.session_id(), "exp-1");
     }
 
@@ -142,7 +144,9 @@ fn server_handles_expect_100_chunked_413_and_slowloris_stop() {
         stream.read_to_string(&mut resp).expect("read chunked resp");
         assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
 
-        let ev = rx.recv_timeout(Duration::from_secs(1)).expect("chunked event");
+        let ev = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("chunked event");
         assert_eq!(ev.agent(), AgentKind::Codex);
         assert_eq!(ev.session_id(), "chk-1");
     }

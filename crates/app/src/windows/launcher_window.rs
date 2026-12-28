@@ -65,9 +65,8 @@ pub(crate) fn open_launcher_window(
             false
         });
         let view = cx.new(|cx| LauncherView::new(window, cx));
-        let root = cx.new(|cx| {
-            gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black())
-        });
+        let root = cx
+            .new(|cx| gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black()));
         (view, root)
     })
 }

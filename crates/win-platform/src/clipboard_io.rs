@@ -305,7 +305,8 @@ mod tests {
     #[test]
     fn panic_inside_self_write_resets_active_flag() {
         let panicked = std::panic::catch_unwind(|| {
-            let _ = with_self_write_guard(|| -> Result<(), WinPlatformError> { panic!("boom") }, || 1);
+            let _ =
+                with_self_write_guard(|| -> Result<(), WinPlatformError> { panic!("boom") }, || 1);
         });
         assert!(panicked.is_err());
         assert!(

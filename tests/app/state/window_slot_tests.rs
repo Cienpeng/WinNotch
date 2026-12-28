@@ -19,7 +19,9 @@ fn cancel_teardown_blocks_stale_generation_teardown() {
     assert!(slot.has_window());
     assert_eq!(slot.get(), Some((42, "view")));
 
-    let gen1 = slot.begin_teardown().expect("occupied slot starts teardown");
+    let gen1 = slot
+        .begin_teardown()
+        .expect("occupied slot starts teardown");
     // Re-showing before timer fires cancels teardown and advances generation.
     slot.cancel_teardown();
     assert!(slot.take_if_teardown_gen(gen1).is_none());

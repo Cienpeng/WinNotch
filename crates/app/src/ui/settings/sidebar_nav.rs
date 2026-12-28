@@ -8,6 +8,7 @@ use gpui_kit::{
 use crate::assets::WINNOTCH_BRAND_ICON_PATH;
 
 use super::SettingsPage;
+use super::palette::{nav_bg, nav_divider};
 
 /// Compact width of the left Fluent 2 navigation rail inside `settings_win`.
 const NAV_WIDTH: f32 = 156.0;
@@ -19,20 +20,16 @@ pub(super) fn render_sidebar_nav(
     cx: &App,
 ) -> impl IntoElement {
     let is_dark = cx.theme().is_dark();
-    let nav_bg = if is_dark {
-        cx.theme().secondary.opacity(0.45)
-    } else {
-        rgba(0xF3F3_F3FF).into()
-    };
+    let rail_bg = nav_bg(is_dark);
     let selected_bg = if is_dark {
         rgba(0xFFFF_FF14)
     } else {
-        rgba(0x0000_000D)
+        rgba(0x0F17_2A0D)
     };
     let hover_bg = if is_dark {
         rgba(0xFFFF_FF0A)
     } else {
-        rgba(0x0000_0008)
+        rgba(0x0F17_2A08)
     };
     let unselected_fg = cx
         .theme()
@@ -46,7 +43,7 @@ pub(super) fn render_sidebar_nav(
             .w(px(28.0))
             .h(px(28.0))
             .flex_shrink_0()
-            .rounded(px(7.0))
+            .rounded(px(9.0))
             .bg(cx.theme().foreground.opacity(0.90))
             .flex()
             .items_center()
@@ -99,7 +96,7 @@ pub(super) fn render_sidebar_nav(
                     .w_full()
                     .h(px(34.0))
                     .px(px(10.0))
-                    .rounded(px(8.0))
+                    .rounded(px(10.0))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -153,7 +150,9 @@ pub(super) fn render_sidebar_nav(
         .w(px(NAV_WIDTH))
         .h_full()
         .flex_shrink_0()
-        .bg(nav_bg)
+        .bg(rail_bg)
+        .border_r_1()
+        .border_color(nav_divider(is_dark))
         .child(brand_header)
         .child(nav_items)
         .child(div().flex_1().window_control_area(WindowControlArea::Drag))

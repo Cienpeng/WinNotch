@@ -107,9 +107,15 @@ fn shortcuts_parse_format_duplicates_and_legacy_compat() {
 
     let cleared_toml: AppConfig =
         toml::from_str("[shortcuts]\nsidebar_clipboard = \"\"\n").expect("empty clears shortcut");
-    assert!(!cleared_toml.shortcuts().is_set(ShortcutId::SidebarClipboard));
+    assert!(
+        !cleared_toml
+            .shortcuts()
+            .is_set(ShortcutId::SidebarClipboard)
+    );
     assert_eq!(
-        cleared_toml.shortcuts().parsed(ShortcutId::SidebarClipboard),
+        cleared_toml
+            .shortcuts()
+            .parsed(ShortcutId::SidebarClipboard),
         None
     );
     assert!(cleared_toml.shortcuts().is_set(ShortcutId::Launcher));

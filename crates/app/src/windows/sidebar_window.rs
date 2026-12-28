@@ -63,9 +63,8 @@ pub(crate) fn open_sidebar_window(
             false
         });
         let view = cx.new(|cx| SidebarView::new(initial_tab, window, cx));
-        let root = cx.new(|cx| {
-            gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black())
-        });
+        let root = cx
+            .new(|cx| gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black()));
         (view, root)
     })
 }

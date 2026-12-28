@@ -66,7 +66,11 @@ impl TraySubmenu {
 }
 
 impl TrayMenuView {
-    pub(super) fn render_submenu_card(&self, kind: TraySubmenu, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_submenu_card(
+        &self,
+        kind: TraySubmenu,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let items: Vec<AnyElement> = match kind {
             TraySubmenu::Avoid => AvoidMode::ALL
                 .into_iter()

@@ -148,39 +148,37 @@ impl LyricEngine {
         let cache = self.cache.clone()?;
         let query_owned = query.clone();
         let title_owned = title.to_owned();
-        let res = tokio::task::spawn_blocking(move || {
-            match cache.get_with_key(&query_owned) {
-                Ok(Some((cache_key, mut cached))) => {
-                    match sanitize_and_validate(&query_owned, &mut cached) {
-                        Ok(()) => {
-                            tracing::debug!(
-                                title = %title_owned,
-                                source = %cached.source,
-                                lines = cached.lines.len(),
-                                has_translation = cached.has_translation(),
-                                "[lyrics] cache hit"
-                            );
-                            Some(cached)
+        let res = tokio::task::spawn_blocking(move || match cache.get_with_key(&query_owned) {
+            Ok(Some((cache_key, mut cached))) => {
+                match sanitize_and_validate(&query_owned, &mut cached) {
+                    Ok(()) => {
+                        tracing::debug!(
+                            title = %title_owned,
+                            source = %cached.source,
+                            lines = cached.lines.len(),
+                            has_translation = cached.has_translation(),
+                            "[lyrics] cache hit"
+                        );
+                        Some(cached)
+                    }
+                    Err(reason) => {
+                        tracing::debug!(
+                            %cache_key,
+                            source = %cached.source,
+                            ?reason,
+                            "[lyrics] evicting dirty cache entry"
+                        );
+                        if let Err(err) = cache.delete_by_key(&cache_key) {
+                            tracing::warn!(?err, "[lyrics] cache eviction failed");
                         }
-                        Err(reason) => {
-                            tracing::debug!(
-                                %cache_key,
-                                source = %cached.source,
-                                ?reason,
-                                "[lyrics] evicting dirty cache entry"
-                            );
-                            if let Err(err) = cache.delete_by_key(&cache_key) {
-                                tracing::warn!(?err, "[lyrics] cache eviction failed");
-                            }
-                            None
-                        }
+                        None
                     }
                 }
-                Ok(None) => None,
-                Err(err) => {
-                    tracing::warn!(?err, "[lyrics] cache read failed");
-                    None
-                }
+            }
+            Ok(None) => None,
+            Err(err) => {
+                tracing::warn!(?err, "[lyrics] cache read failed");
+                None
             }
         })
         .await;

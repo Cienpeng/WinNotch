@@ -77,8 +77,10 @@ pub(crate) fn open_clipboard_service(
     }
 }
 
-pub(crate) fn start_clipboard_watcher()
--> (Option<ClipboardWatcherGuard>, Option<ClipboardWatcherReceiver>) {
+pub(crate) fn start_clipboard_watcher() -> (
+    Option<ClipboardWatcherGuard>,
+    Option<ClipboardWatcherReceiver>,
+) {
     match win_platform::start_clipboard_watcher() {
         Ok((guard, rx)) => (Some(guard), Some(rx)),
         Err(err) => {
@@ -507,8 +509,8 @@ pub(crate) fn spawn_ensure_sticker_board_service(cx: &mut AsyncApp) {
 
 /// Lazily initializes `LauncherService`, `EverythingClient`, and Start Menu indexing off-thread.
 pub(crate) fn spawn_ensure_launcher_service(cx: &mut AsyncApp) {
-    let (need_launcher, need_everything, need_index, existing_launcher, quitting) = cx.update(
-        |app_cx| {
+    let (need_launcher, need_everything, need_index, existing_launcher, quitting) =
+        cx.update(|app_cx| {
             app_cx.update_global::<AppRuntime, _>(|runtime, _| {
                 let existing_launcher = runtime.launcher_service();
                 let need_launcher = existing_launcher.is_none();
@@ -522,8 +524,7 @@ pub(crate) fn spawn_ensure_launcher_service(cx: &mut AsyncApp) {
                     runtime.is_quitting(),
                 )
             })
-        },
-    );
+        });
     if quitting || (!need_launcher && !need_everything && !need_index) {
         return;
     }

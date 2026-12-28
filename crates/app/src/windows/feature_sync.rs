@@ -7,9 +7,7 @@ use lyrics::LyricCache;
 const CONFIG_SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 use crate::state::{AppRuntime, ConfigSideEffects};
-use crate::windows::{
-    launcher_window, notch_window, services, sidebar_window, sticker_window,
-};
+use crate::windows::{launcher_window, notch_window, services, sidebar_window, sticker_window};
 
 /// Executes platform, window, and persistence side effects emitted by `AppRuntime::apply_command`.
 ///
@@ -409,7 +407,9 @@ pub(crate) fn spawn_clear_clipboard_history(cx: &mut AsyncApp) {
         bus,
         move || match service {
             Some(svc) => svc.clear_unpinned(),
-            None => clipboard::ClipboardService::open_default().and_then(|svc| svc.clear_unpinned()),
+            None => {
+                clipboard::ClipboardService::open_default().and_then(|svc| svc.clear_unpinned())
+            }
         },
         |removed, bus| {
             let _ = bus.send_command(AppCommand::NotifyClipboardChanged);

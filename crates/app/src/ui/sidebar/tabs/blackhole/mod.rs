@@ -221,7 +221,9 @@ impl BlackholeTabView {
                                 let runtime = cx.global::<AppRuntime>();
                                 view.service = runtime.blackhole_service();
                                 view.sidebar_visible = runtime.state().is_sidebar_open();
-                                if view.sidebar_visible && runtime.state().config().features().blackhole() {
+                                if view.sidebar_visible
+                                    && runtime.state().config().features().blackhole()
+                                {
                                     view.dirty = false;
                                     view.refresh_files(cx);
                                 } else {

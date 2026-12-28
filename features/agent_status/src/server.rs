@@ -345,8 +345,7 @@ fn parse_http_head(header_bytes: &[u8]) -> Result<HttpHead, HttpReadError> {
             {
                 chunked = true;
             }
-        } else if name.eq_ignore_ascii_case("expect")
-            && value.eq_ignore_ascii_case("100-continue")
+        } else if name.eq_ignore_ascii_case("expect") && value.eq_ignore_ascii_case("100-continue")
         {
             expect_100_continue = true;
         }

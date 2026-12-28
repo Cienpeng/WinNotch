@@ -26,8 +26,8 @@ use crate::state::AppRuntime;
 use crate::theme::{
     LAUNCHER_CARD_GAP, LAUNCHER_SHADOW_PAD_BOTTOM, LAUNCHER_SHADOW_PAD_TOP, LAUNCHER_SHADOW_PAD_X,
 };
-use icon_cache::AppIconCache;
 use crate::ui::common::TextWidthCache;
+use icon_cache::AppIconCache;
 use input_bar::{launcher_card_shadow, render_input_bar};
 use result_list::{render_footer_bar, render_result_list};
 use tabs::render_tab_bar;

@@ -132,20 +132,22 @@ impl BoundSession {
         };
 
         let tx_media = event_tx.clone();
-        bound.media_token = Some(bound.session.MediaPropertiesChanged(
-            &TypedEventHandler::new(move |_, _| {
-                let _ = tx_media.send(WorkerEvent::MediaProperties(generation));
-                Ok(())
-            }),
-        )?);
+        bound.media_token = Some(
+            bound
+                .session
+                .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx_media.send(WorkerEvent::MediaProperties(generation));
+                    Ok(())
+                }))?,
+        );
 
         let tx_playback = event_tx.clone();
-        bound.playback_token = Some(bound.session.PlaybackInfoChanged(
-            &TypedEventHandler::new(move |_, _| {
+        bound.playback_token = Some(bound.session.PlaybackInfoChanged(&TypedEventHandler::new(
+            move |_, _| {
                 let _ = tx_playback.send(WorkerEvent::PlaybackInfo(generation));
                 Ok(())
-            }),
-        )?);
+            },
+        ))?);
 
         let tx_timeline = event_tx.clone();
         bound.timeline_token = Some(bound.session.TimelinePropertiesChanged(

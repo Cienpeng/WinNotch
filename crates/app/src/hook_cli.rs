@@ -3,9 +3,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use agent_status::{
-    WIN_NOTCH_CLI_FLAG, build_hook_event_payload, parse_hook_stdin_metadata,
-};
+use agent_status::{WIN_NOTCH_CLI_FLAG, build_hook_event_payload, parse_hook_stdin_metadata};
 use core_state::{AppConfig, DEFAULT_AGENT_PORT};
 
 const HOOK_IO_TIMEOUT: Duration = Duration::from_millis(200);

@@ -293,8 +293,7 @@ impl LyricRenderDiagTracker {
     ) {
         let fp = snapshot.track_fingerprint();
         let ready = matches!(live_lyrics, TrackLyricsState::Ready { .. });
-        let changed =
-            self.last_fingerprint.as_deref() != Some(fp) || (!self.last_ready && ready);
+        let changed = self.last_fingerprint.as_deref() != Some(fp) || (!self.last_ready && ready);
         let interval_due = self
             .last_logged_at
             .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
