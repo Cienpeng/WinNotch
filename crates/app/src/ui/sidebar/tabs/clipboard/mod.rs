@@ -156,11 +156,17 @@ impl ClipboardTabView {
                     Ok(StateEvent::ServicesChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                if view.service.is_none()
-                                    && let Some(service) =
-                                        cx.global::<AppRuntime>().clipboard_service()
-                                {
-                                    view.service = Some(service);
+                                let next = cx.global::<AppRuntime>().clipboard_service();
+                                let added = view.service.is_none() && next.is_some();
+                                let removed = view.service.is_some() && next.is_none();
+                                view.service = next;
+                                if removed {
+                                    view._refresh_task = None;
+                                    view.items.clear();
+                                    view.thumbnails.clear(cx);
+                                    view.dirty = true;
+                                    cx.notify();
+                                } else if added {
                                     if view.sidebar_visible {
                                         view.dirty = false;
                                         view.refresh_items(cx);
@@ -174,8 +180,27 @@ impl ClipboardTabView {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[clipboard-ui] EventBus lagged; resyncing");
+                        if this
+                            .update(cx, |view, cx| {
+                                let runtime = cx.global::<AppRuntime>();
+                                view.service = runtime.clipboard_service();
+                                view.sidebar_visible = runtime.state().is_sidebar_open();
+                                if view.sidebar_visible && runtime.state().config().features().clipboard() {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

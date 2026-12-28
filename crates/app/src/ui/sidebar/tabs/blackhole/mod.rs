@@ -164,11 +164,16 @@ impl BlackholeTabView {
                     Ok(StateEvent::ServicesChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                if view.service.is_none()
-                                    && let Some(service) =
-                                        cx.global::<AppRuntime>().blackhole_service()
-                                {
-                                    view.service = Some(service);
+                                let next = cx.global::<AppRuntime>().blackhole_service();
+                                let added = view.service.is_none() && next.is_some();
+                                let removed = view.service.is_some() && next.is_none();
+                                view.service = next;
+                                if removed {
+                                    view._refresh_task = None;
+                                    view.files.clear();
+                                    view.dirty = true;
+                                    cx.notify();
+                                } else if added {
                                     if view.sidebar_visible {
                                         view.dirty = false;
                                         view.refresh_files(cx);
@@ -182,8 +187,27 @@ impl BlackholeTabView {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[blackhole-ui] EventBus lagged; resyncing");
+                        if this
+                            .update(cx, |view, cx| {
+                                let runtime = cx.global::<AppRuntime>();
+                                view.service = runtime.blackhole_service();
+                                view.sidebar_visible = runtime.state().is_sidebar_open();
+                                if view.sidebar_visible && runtime.state().config().features().blackhole() {
+                                    view.dirty = false;
+                                    view.refresh_files(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

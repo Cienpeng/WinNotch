@@ -158,8 +158,50 @@ impl StickerBoardTabView {
                             break;
                         }
                     }
+                    Ok(StateEvent::ServicesChanged) => {
+                        if this
+                            .update(cx, |view, cx| {
+                                let next = cx.global::<AppRuntime>().sticker_board_service();
+                                let added = view.service.is_none() && next.is_some();
+                                let removed = view.service.is_some() && next.is_none();
+                                view.service = next;
+                                if removed {
+                                    view._refresh_task = None;
+                                    view.items.clear();
+                                    view.open_ids.clear();
+                                    view.thumbnails.clear(cx);
+                                    view.dirty = true;
+                                    cx.notify();
+                                } else if added {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[sticker-board-ui] EventBus lagged; resyncing");
+                        if this
+                            .update(cx, |view, cx| {
+                                let runtime = cx.global::<AppRuntime>();
+                                view.service = runtime.sticker_board_service();
+                                if runtime.state().config().features().sticker_board() {
+                                    view.dirty = false;
+                                    view.refresh_items(cx);
+                                } else {
+                                    view.dirty = true;
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

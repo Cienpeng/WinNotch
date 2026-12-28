@@ -79,8 +79,28 @@ impl FileLockTabView {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[file-lock-ui] EventBus lagged; resyncing");
+                        if this
+                            .update(cx, |view, cx| {
+                                if !cx.global::<AppRuntime>().state().config().features().file_lock()
+                                {
+                                    view.scan_generation = view.scan_generation.wrapping_add(1);
+                                    view._scan_task = None;
+                                    view.terminating_pids.clear();
+                                    if matches!(view.scan_state, ScanState::Scanning) {
+                                        view.scan_state = ScanState::Idle;
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

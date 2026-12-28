@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use core_state::StateEvent;
@@ -9,14 +11,14 @@ use gpui_kit::{
 use sticker_board::{
     STICKER_DEFAULT_MAX_EDGE, StickerItem, StickerSource, compute_initial_window_size,
 };
+use win_platform::PlatformWindowHandle;
 
 use crate::state::AppRuntime;
 use crate::theme::window_px;
 use crate::ui::image_cache::{detect_image_format, downsample_if_needed};
 use crate::ui::sticker_window::StickerWindowView;
+use crate::windows::common::primary_visible_area;
 
-const FALLBACK_DISPLAY_WIDTH: f32 = 1280.0;
-const FALLBACK_DISPLAY_HEIGHT: f32 = 800.0;
 const MAX_STICKER_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_STICKER_TEXTURE_SIDE_PX: u32 = 2560;
 
@@ -53,17 +55,22 @@ pub(crate) async fn open_sticker_window(id: String, cx: &mut AsyncApp) {
 }
 
 async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
-    let (enabled, service) = cx.update(|app_cx| {
-        let runtime = app_cx.global::<AppRuntime>();
-        (
-            runtime.state().config().features().sticker_board(),
-            runtime.sticker_board_service(),
-        )
+    let (allowed, service) = cx.update(|app_cx| {
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            if runtime.is_quitting() || !runtime.state().config().features().sticker_board() {
+                return (false, None);
+            }
+            if !runtime.begin_opening_sticker(&id) {
+                return (false, None);
+            }
+            (true, runtime.sticker_board_service())
+        })
     });
-    if !enabled {
+    if !allowed {
         return;
     }
     let Some(service) = service else {
+        clear_opening_sticker(&id, cx);
         return;
     };
 
@@ -73,6 +80,7 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
         .spawn(async move { service.get(&lookup_id) })
         .await;
     let Ok(Some(item)) = item else {
+        clear_opening_sticker(&id, cx);
         return;
     };
 
@@ -81,6 +89,7 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
         .spawn(async move { load_sticker_image_payload(item) })
         .await;
     let Some((item, format, bytes)) = loaded else {
+        clear_opening_sticker(&id, cx);
         return;
     };
 
@@ -89,6 +98,7 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
         compute_initial_window_size(item.width, item.height, STICKER_DEFAULT_MAX_EDGE);
     let long_edge = win_w.max(win_h);
     let sticker_id = item.id.clone();
+    let captured_hwnd = Rc::new(Cell::new(0_isize));
 
     let open_task = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
@@ -103,8 +113,8 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
-            focus: true,
-            show: true,
+            focus: false,
+            show: false,
             kind: WindowKind::PopUp,
             is_movable: true,
             is_resizable: false,
@@ -113,13 +123,12 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
             window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
+        let hwnd_out = captured_hwnd.clone();
         Some(app_cx.open_window(options, move |window, cx| {
             let hwnd = win_platform::handle_from_window(window)
                 .map(|h| h.raw())
                 .unwrap_or(0);
-            if hwnd != 0 {
-                win_platform::configure_sticker_window(hwnd);
-            }
+            hwnd_out.set(hwnd);
             let uses_direct_comp = hwnd != 0 && win_platform::is_direct_composition_window(hwnd);
             let close_id = sticker_id.clone();
             window.on_window_should_close(cx, move |_, cx| {
@@ -130,7 +139,7 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
                 bus.publish_event(StateEvent::StickerWindowsChanged);
                 true
             });
-            let view = cx.new(|cx| {
+            cx.new(|cx| {
                 StickerWindowView::new(
                     sticker_id.clone(),
                     image,
@@ -140,29 +149,39 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
                     uses_direct_comp,
                     cx,
                 )
-            });
-            let focus = view.read(cx).focus_handle();
-            focus.focus(window, cx);
-            view
+            })
         }))
     });
 
     let Some(open_task) = open_task else {
+        clear_opening_sticker(&id, cx);
         return;
     };
 
     match open_task.await {
         Ok(window_handle) => {
             let any_handle: AnyWindowHandle = window_handle.into();
-            cx.update(|app_cx| {
-                let should_keep = {
-                    let runtime = app_cx.global::<AppRuntime>();
-                    !runtime.is_quitting() && runtime.state().config().features().sticker_board()
-                };
-                if !should_keep {
+            let raw_hwnd = captured_hwnd.get();
+            let should_keep = cx.update(|app_cx| {
+                let runtime = app_cx.global::<AppRuntime>();
+                !runtime.is_quitting() && runtime.state().config().features().sticker_board()
+            });
+            if !should_keep {
+                clear_opening_sticker(&id, cx);
+                cx.update(|app_cx| {
                     let _ = any_handle.update(app_cx, |_, window, _| window.remove_window());
-                    return;
-                }
+                });
+                return;
+            }
+
+            // Apply Win32 borderless/topmost/layered styles (`SWP_FRAMECHANGED`) and show
+            // strictly outside any GPUI `App` borrow to prevent re-entrant borrow panics.
+            if raw_hwnd != 0 {
+                win_platform::configure_sticker_window(raw_hwnd);
+                let _ = win_platform::show_and_focus_window(PlatformWindowHandle::new(raw_hwnd));
+            }
+
+            cx.update(|app_cx| {
                 let prev_and_bus = app_cx.update_global::<AppRuntime, _>(|runtime, _| {
                     let prev = runtime.take_sticker_window(&id);
                     runtime.insert_sticker_window(id, any_handle);
@@ -171,15 +190,29 @@ async fn open_sticker_window_inner(id: String, cx: &mut AsyncApp) {
                 if let Some(prev) = prev_and_bus.0 {
                     let _ = prev.update(app_cx, |_, window, _| window.remove_window());
                 }
+                let _ = window_handle.update(app_cx, |view, window, cx| {
+                    let focus = view.focus_handle();
+                    focus.focus(window, cx);
+                    window.bounds_changed(cx);
+                });
                 prev_and_bus
                     .1
                     .publish_event(StateEvent::StickerWindowsChanged);
             });
         }
         Err(err) => {
+            clear_opening_sticker(&id, cx);
             tracing::warn!(?err, "[sticker-win] failed to open floating sticker window");
         }
     }
+}
+
+fn clear_opening_sticker(id: &str, cx: &mut AsyncApp) {
+    cx.update(|app_cx| {
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            runtime.finish_opening_sticker(id);
+        });
+    });
 }
 
 /// Closes a single floating sticker window by `id` if currently open.
@@ -252,18 +285,7 @@ fn centered_sticker_bounds(
     cascade_index: usize,
     cx: &App,
 ) -> Bounds<gpui_kit::Pixels> {
-    let (origin_x, origin_y, area_width, area_height) = cx
-        .primary_display()
-        .map(|display| {
-            let bounds = display.visible_bounds();
-            (
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            )
-        })
-        .unwrap_or((0.0, 0.0, FALLBACK_DISPLAY_WIDTH, FALLBACK_DISPLAY_HEIGHT));
+    let (origin_x, origin_y, area_width, area_height) = primary_visible_area(cx);
 
     let offset = ((cascade_index % 6) as f32) * 24.0;
     let x =

@@ -1,22 +1,20 @@
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use anyhow::anyhow;
-use core_state::SidebarTab;
+use core_state::{AppCommand, SidebarTab};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _, Bounds, Entity, Result,
-    Styled as _, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowKind, WindowOptions, point, size, transparent_black,
+    Styled as _, Task, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
+    WindowOptions, point, size, transparent_black,
 };
+use win_platform::PlatformWindowHandle;
 
 use crate::state::AppRuntime;
 use crate::theme::{SIDEBAR_HEIGHT_RATIO, SIDEBAR_WIDTH, window_px};
 use crate::ui::sidebar::SidebarView;
-use win_platform::PlatformWindowHandle;
-
-const FALLBACK_DISPLAY_WIDTH: f32 = 1280.0;
-const FALLBACK_DISPLAY_HEIGHT: f32 = 800.0;
+use crate::windows::common::{
+    IDLE_TEARDOWN_DELAY, destroy_slot_now, open_window_with_view, primary_visible_area,
+    register_window_platform_handle, schedule_idle_teardown,
+};
 
 /// Opens the right-docked native Acrylic `sidebar_win` window, optionally hidden at startup.
 pub(crate) fn open_sidebar_window(
@@ -39,25 +37,36 @@ pub(crate) fn open_sidebar_window(
         ..Default::default()
     };
 
-    let built = Rc::new(RefCell::new(None));
-    let window = cx.open_window(options, {
-        let built = built.clone();
-        move |window, cx| {
-            window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-            configure_sidebar_platform(window, cx);
-            let view = cx.new(|cx| SidebarView::new(initial_tab, window, cx));
-            *built.borrow_mut() = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx).bg(transparent_black()))
-        }
-    });
-
-    cx.spawn(async move |_| {
-        let window = window.await?;
-        let view = built
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| anyhow!("sidebar_win failed to construct SidebarView"))?;
-        Ok((window.into(), view))
+    open_window_with_view(options, "sidebar_win", cx, move |window, cx| {
+        window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+        register_window_platform_handle(
+            window,
+            "sidebar_win",
+            false,
+            |runtime, hwnd| runtime.sidebar_slot_mut().set_platform(hwnd),
+            cx,
+        );
+        window.on_window_should_close(cx, move |_, cx| {
+            let (allow_close, bus) = {
+                let runtime = cx.global::<AppRuntime>();
+                (
+                    runtime.is_quitting() || !runtime.sidebar_slot().has_window(),
+                    runtime.event_bus(),
+                )
+            };
+            if allow_close {
+                return true;
+            }
+            if let Err(err) = bus.send_command(AppCommand::SetSidebarOpen(false)) {
+                tracing::warn!(?err, "failed to hide sidebar_win on WM_CLOSE");
+            }
+            false
+        });
+        let view = cx.new(|cx| SidebarView::new(initial_tab, window, cx));
+        let root = cx.new(|cx| {
+            gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black())
+        });
+        (view, root)
     })
 }
 
@@ -84,7 +93,7 @@ pub(crate) fn dock_and_show_sidebar(hwnd: PlatformWindowHandle) -> bool {
     }
 }
 
-/// Hides `sidebar_win` cleanly so rendering stays suspended while keeping state alive.
+/// Hides `sidebar_win` cleanly so rendering stays suspended while keeping state warm until teardown.
 pub(crate) fn hide_sidebar_window(hwnd: PlatformWindowHandle) {
     if let Err(err) = win_platform::set_window_visible(hwnd, false) {
         tracing::warn!(?err, "failed to hide sidebar_win");
@@ -134,59 +143,72 @@ pub(crate) async fn toggle_sidebar_tab(tab: SidebarTab, cx: &mut AsyncApp) {
 }
 
 async fn show_sidebar_with_tab(target_tab: Option<SidebarTab>, cx: &mut AsyncApp) {
-    let existing = cx.update(|app_cx| {
-        let runtime = app_cx.global::<AppRuntime>();
-        (runtime.sidebar_window(), runtime.sidebar_platform_handle())
+    let (existing, platform_handle, restored_tab) = cx.update(|app_cx| {
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            runtime.sidebar_slot_mut().cancel_teardown();
+            let slot = runtime.sidebar_slot();
+            (slot.get(), slot.platform(), runtime.last_sidebar_tab())
+        })
     });
-    if let (Some((handle, view)), platform_handle) = existing {
-        if let Some(hwnd) = platform_handle {
-            if dock_and_show_sidebar(hwnd) {
-                cx.update(|app_cx| {
-                    let _ = handle.update(app_cx, |_, window, cx| {
-                        window.activate_window();
-                        if let Some(tab) = target_tab {
-                            view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
-                        } else {
-                            view.read(cx).active_focus_handle(cx).focus(window, cx);
-                        }
-                        window.bounds_changed(cx);
-                    });
+
+    if let Some((handle, view)) = existing {
+        let handle_alive = cx.update(|app_cx| handle.update(app_cx, |_, _, _| ()).is_ok());
+        if handle_alive {
+            let shown_ok = match platform_handle {
+                Some(hwnd) => dock_and_show_sidebar(hwnd),
+                None => true,
+            };
+            if shown_ok {
+                let updated = cx.update(|app_cx| {
+                    handle
+                        .update(app_cx, |_, window, cx| {
+                            window.activate_window();
+                            if let Some(tab) = target_tab {
+                                view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
+                            } else {
+                                view.read(cx).active_focus_handle(cx).focus(window, cx);
+                            }
+                            window.bounds_changed(cx);
+                        })
+                        .is_ok()
                 });
-                return;
+                if updated {
+                    return;
+                }
             }
-        } else if cx.update(|app_cx| {
-            handle
-                .update(app_cx, |_, window, cx| {
-                    window.activate_window();
-                    if let Some(tab) = target_tab {
-                        view.update(cx, |sidebar, cx| sidebar.select_tab(tab, window, cx));
-                    } else {
-                        view.read(cx).active_focus_handle(cx).focus(window, cx);
-                    }
-                })
-                .is_ok()
-        }) {
-            return;
         }
         cx.update(|app_cx| {
             app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.take_sidebar_window();
+                runtime.sidebar_slot_mut().take();
             });
         });
     }
 
-    let open_task = cx.update(|app_cx| open_sidebar_window(false, target_tab, app_cx));
+    let initial_tab = target_tab.or(restored_tab);
+    let open_task = cx.update(|app_cx| open_sidebar_window(false, initial_tab, app_cx));
     match open_task.await {
         Ok((handle, view)) => {
-            let (platform_handle, dark_mode) = cx.update(|app_cx| {
+            let (platform_handle, dark_mode, still_open) = cx.update(|app_cx| {
                 app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                    runtime.set_sidebar_window(handle, view.clone());
+                    let still_open = !runtime.is_quitting() && runtime.state().is_sidebar_open();
+                    if still_open {
+                        runtime.sidebar_slot_mut().set(handle, view.clone());
+                    } else {
+                        runtime.sidebar_slot_mut().take();
+                    }
                     (
                         runtime.sidebar_platform_handle(),
                         runtime.state().config().dark_mode(),
+                        still_open,
                     )
                 })
             });
+            if !still_open {
+                cx.update(|app_cx| {
+                    let _ = handle.update(app_cx, |_, window, _| window.remove_window());
+                });
+                return;
+            }
             if let Some(hwnd) = platform_handle {
                 apply_sidebar_platform(hwnd, dark_mode);
                 dock_and_show_sidebar(hwnd);
@@ -208,7 +230,7 @@ pub(crate) async fn open_file_lock_with_paths(paths: Vec<PathBuf>, cx: &mut Asyn
     if paths.is_empty() {
         return;
     }
-    show_sidebar(cx).await;
+    show_sidebar_with_tab(Some(SidebarTab::FileLock), cx).await;
     let sidebar = cx.update(|app_cx| app_cx.global::<AppRuntime>().sidebar_window());
     if let Some((handle, view)) = sidebar {
         cx.update(|app_cx| {
@@ -221,49 +243,41 @@ pub(crate) async fn open_file_lock_with_paths(paths: Vec<PathBuf>, cx: &mut Asyn
     }
 }
 
-/// Suspends `sidebar_win` visibility without destroying the window entity.
+/// Hides `sidebar_win` and schedules idle delayed destruction to reclaim D3D11 RAM/VRAM.
 pub(crate) fn hide_sidebar(cx: &mut AsyncApp) {
-    let platform_handle =
-        cx.update(|app_cx| app_cx.global::<AppRuntime>().sidebar_platform_handle());
+    let platform_handle = cx.update(|app_cx| {
+        let active_tab = app_cx
+            .global::<AppRuntime>()
+            .sidebar_window()
+            .map(|(_, view)| view.read(app_cx).active_tab());
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            if let Some(tab) = active_tab {
+                runtime.set_last_sidebar_tab(tab);
+            }
+            runtime.sidebar_platform_handle()
+        })
+    });
     if let Some(hwnd) = platform_handle {
         hide_sidebar_window(hwnd);
+        schedule_idle_teardown(
+            "sidebar_win",
+            IDLE_TEARDOWN_DELAY,
+            AppRuntime::sidebar_slot_mut,
+            |runtime| runtime.state().is_sidebar_open(),
+            cx,
+        );
         return;
     }
-    cx.update(|app_cx| {
-        let handle =
-            app_cx.update_global::<AppRuntime, _>(|runtime, _| runtime.take_sidebar_window());
-        if let Some(handle) = handle
-            && let Err(err) = handle.update(app_cx, |_, window, _| window.remove_window())
-        {
-            tracing::warn!(?err, "failed to close hidden sidebar_win");
-        }
-    });
+    destroy_sidebar_now(cx);
 }
 
-fn configure_sidebar_platform(window: &Window, cx: &mut App) {
-    match win_platform::handle_from_window(window) {
-        Ok(hwnd) => {
-            cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.set_sidebar_platform_handle(hwnd);
-            });
-        }
-        Err(err) => tracing::warn!(?err, "failed to extract sidebar_win platform handle"),
-    }
+/// Immediately destroys `sidebar_win` (used on Quit or when all sidebar features are disabled).
+pub(crate) fn destroy_sidebar_now(cx: &mut AsyncApp) {
+    destroy_slot_now("sidebar_win", AppRuntime::sidebar_slot_mut, cx);
 }
 
 fn sidebar_window_bounds(cx: &App) -> Bounds<gpui_kit::Pixels> {
-    let (origin_x, origin_y, area_width, area_height) = cx
-        .primary_display()
-        .map(|display| {
-            let bounds = display.visible_bounds();
-            (
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            )
-        })
-        .unwrap_or((0.0, 0.0, FALLBACK_DISPLAY_WIDTH, FALLBACK_DISPLAY_HEIGHT));
+    let (origin_x, origin_y, area_width, area_height) = primary_visible_area(cx);
 
     let height = (area_height * SIDEBAR_HEIGHT_RATIO).round().max(1.0);
     let x = origin_x + (area_width - SIDEBAR_WIDTH).max(0.0);

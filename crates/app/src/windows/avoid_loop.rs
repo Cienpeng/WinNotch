@@ -14,8 +14,11 @@ use crate::windows::notch_window::redock_notch_window;
 
 const AVOID_ACTIVE_INTERVAL: Duration = Duration::from_millis(20);
 const AVOID_IDLE_INTERVAL: Duration = Duration::from_millis(65);
+const AVOID_HIDDEN_INTERVAL: Duration = Duration::from_millis(250);
 const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const MONITOR_HIDDEN_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const FOREGROUND_REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+const FOREGROUND_HIDDEN_REFRESH_INTERVAL: Duration = Duration::from_millis(400);
 const ACTIVE_TOP_BAND_LOGICAL_PX: f32 = 160.0;
 
 #[derive(PartialEq, Eq)]
@@ -88,10 +91,18 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
                 continue;
             };
 
+            let is_quiescent_hidden = (notch_hidden
+                || current_stage == NotchAvoidStage::FullscreenHidden)
+                && !ole_drag_active;
+            let monitor_interval = if is_quiescent_hidden {
+                MONITOR_HIDDEN_REFRESH_INTERVAL
+            } else {
+                MONITOR_REFRESH_INTERVAL
+            };
             let mut current_win_rect = win_rect;
             let need_monitor_refresh = cached_monitor.is_none()
                 || last_monitor_refresh
-                    .is_none_or(|t| now.saturating_duration_since(t) >= MONITOR_REFRESH_INTERVAL);
+                    .is_none_or(|t| now.saturating_duration_since(t) >= monitor_interval);
             if need_monitor_refresh {
                 last_monitor_refresh = Some(now);
                 match win_platform::monitor_for_window(hwnd)
@@ -139,8 +150,14 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
             let Ok(pointer) = win_platform::query_pointer_snapshot() else {
                 continue;
             };
-            if last_fg_refresh
-                .is_none_or(|t| now.saturating_duration_since(t) >= FOREGROUND_REFRESH_INTERVAL)
+            let fg_interval = if is_quiescent_hidden {
+                FOREGROUND_HIDDEN_REFRESH_INTERVAL
+            } else {
+                FOREGROUND_REFRESH_INTERVAL
+            };
+            let skip_fg_query = notch_hidden && !ole_drag_active && !drop_hub_enabled;
+            if !skip_fg_query
+                && last_fg_refresh.is_none_or(|t| now.saturating_duration_since(t) >= fg_interval)
             {
                 last_fg_refresh = Some(now);
                 cached_fg = query_foreground_state().unwrap_or_default();
@@ -235,8 +252,13 @@ pub(crate) fn spawn_avoid_loop(cx: &mut App) {
                         | NotchAvoidStage::GhostRetracted
                         | NotchAvoidStage::DragWake
                 );
+            let hidden_backoff = (notch_hidden
+                || decision.stage() == NotchAvoidStage::FullscreenHidden)
+                && !stay_fast;
             next_sleep = if stay_fast {
                 AVOID_ACTIVE_INTERVAL
+            } else if hidden_backoff {
+                AVOID_HIDDEN_INTERVAL
             } else {
                 AVOID_IDLE_INTERVAL
             };

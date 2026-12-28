@@ -325,27 +325,41 @@ impl AppRuntime {
                 CommandOutcome::SidebarVisibility(open)
             }
             AppCommand::Quit => {
-                self.quitting = true;
-                self.config_save_task.take();
-                if let Some(cfg) = self.pending_config_save.take()
-                    && let Err(err) = cfg.save_default()
-                {
-                    tracing::warn!(?err, "[config] failed to flush pending config.toml on quit");
-                }
-                self.take_settings_window();
-                self.take_clipboard_detail_window();
-                self._clipboard_watcher_guard.take();
-                self.telemetry_service.set_enabled(false);
-                self.agent_runtime.shutdown();
-                self.hotkey_guard.take();
-                self.pin_window_guard.take();
-                self.lyric_controller.take();
-                self.media_controller.take();
-                self.tray.take();
-                self.event_bus.publish_event(StateEvent::QuitRequested);
+                self.finalize_quit();
                 CommandOutcome::Quit
             }
         }
+    }
+
+    /// Flushes staged config state and tears down background services right before `app_cx.quit()`.
+    ///
+    /// Callers must commit pending `SettingsWindow` inputs BEFORE calling this method so
+    /// uncommitted edits are persisted to `config.toml`.
+    pub(crate) fn finalize_quit(&mut self) {
+        self.quitting = true;
+        self.config_save_task.take();
+        if let Some(cfg) = self.pending_config_save.take()
+            && let Err(err) = cfg.save_default()
+        {
+            tracing::warn!(?err, "[config] failed to flush pending config.toml on quit");
+        }
+        self.clipboard_watcher_guard.take();
+        self.telemetry_service.set_enabled(false);
+        self.agent_runtime.shutdown();
+        self.hotkey_guard.take();
+        self.pin_window_handle.take();
+        self.pin_window_guard.take();
+        self.everything_client.take();
+        self.launcher_service.take();
+        self.lyric_controller.take();
+        self.media_controller.take();
+        self.blackhole_service.take();
+        self.clipboard_service.take();
+        self.sticky_note_service.take();
+        self.sticker_board_service.take();
+        self.plugins_db.take();
+        self.tray.take();
+        self.event_bus.publish_event(StateEvent::QuitRequested);
     }
 
     fn apply_feature_toggle(&mut self, feature: FeatureId, enabled: bool) -> CommandOutcome {
@@ -368,39 +382,34 @@ impl AppRuntime {
                             .publish_event(StateEvent::LauncherVisibilityChanged(false));
                     }
                     effects.hide_launcher = true;
+                    effects.destroy_launcher = true;
+                    effects.stop_launcher_service = true;
                 }
                 FeatureId::PinWindow => {
-                    effects.unpin_all_silent = true;
+                    effects.stop_pin_service = true;
                 }
-                FeatureId::Blackhole | FeatureId::FileLock => {
-                    let any_drop =
-                        features.blackhole() || features.file_lock() || features.sticker_board();
-                    if !any_drop && self.state.set_blackhole_drag_active(false) {
-                        self.event_bus
-                            .publish_event(StateEvent::BlackholeDragActiveChanged(false));
-                    }
+                FeatureId::Blackhole => {
+                    self.clear_drop_drag_if_none(&features);
+                    effects.stop_blackhole_service = true;
+                }
+                FeatureId::FileLock => {
+                    self.clear_drop_drag_if_none(&features);
                 }
                 FeatureId::Clipboard => {
-                    if let Some(guard) = &self._clipboard_watcher_guard {
-                        guard.set_enabled(false);
-                    }
+                    effects.stop_clipboard_service = true;
                 }
-                FeatureId::StickyNote => {}
+                FeatureId::StickyNote => {
+                    effects.stop_sticky_note_service = true;
+                }
                 FeatureId::StickerBoard => {
-                    let any_drop =
-                        features.blackhole() || features.file_lock() || features.sticker_board();
-                    if !any_drop && self.state.set_blackhole_drag_active(false) {
-                        self.event_bus
-                            .publish_event(StateEvent::BlackholeDragActiveChanged(false));
-                    }
+                    self.clear_drop_drag_if_none(&features);
                     effects.close_all_stickers = true;
+                    effects.stop_sticker_board_service = true;
                 }
                 FeatureId::Pet => {}
                 FeatureId::AgentStatus => {}
                 FeatureId::MediaLyrics => {
-                    if let Some(ctrl) = &self.media_controller {
-                        let _ = ctrl.set_paused(true);
-                    }
+                    effects.stop_media_service = true;
                     self.reapply_live_media_with_prev(prev_notch_state);
                 }
             }
@@ -409,6 +418,7 @@ impl AppRuntime {
                     self.sync_sidebar_change(false);
                 }
                 effects.hide_sidebar = true;
+                effects.destroy_sidebar = true;
             }
         } else {
             match feature {
@@ -421,14 +431,16 @@ impl AppRuntime {
                 }
                 FeatureId::Blackhole => effects.ensure_blackhole_service = true,
                 FeatureId::Clipboard => {
-                    if let Some(guard) = &self._clipboard_watcher_guard {
+                    if let Some(guard) = &self.clipboard_watcher_guard {
                         guard.set_enabled(true);
                     }
                     effects.ensure_clipboard_service = true;
                 }
+                FeatureId::StickyNote => effects.ensure_sticky_note_service = true,
+                FeatureId::StickerBoard => effects.ensure_sticker_board_service = true,
                 FeatureId::Launcher => effects.ensure_launcher_service = true,
                 FeatureId::PinWindow => effects.ensure_pin_service = true,
-                _ => {}
+                FeatureId::FileLock | FeatureId::Pet | FeatureId::AgentStatus => {}
             }
         }
         if feature == FeatureId::Pet {
@@ -442,17 +454,27 @@ impl AppRuntime {
         CommandOutcome::ConfigEffects(Box::new(effects))
     }
 
+    fn clear_drop_drag_if_none(&mut self, features: &FeatureToggles) {
+        let any_drop = features.blackhole() || features.file_lock() || features.sticker_board();
+        if !any_drop && self.state.set_blackhole_drag_active(false) {
+            self.event_bus
+                .publish_event(StateEvent::BlackholeDragActiveChanged(false));
+        }
+    }
+
     fn apply_reset_defaults(&mut self) -> CommandOutcome {
         let prev_auto_start = self.state.config().auto_start();
+        let prev_shortcuts = self.state.config().shortcuts().clone();
         let prev_notch_state = self.state.notch_state();
         let changed = self.state.reset_config_defaults();
         let cfg = self.state.config().clone();
+        let features = *cfg.features();
         self.apply_smtc_filter(cfg.ignore_browser_sessions());
         if let Some(ctrl) = &self.media_controller {
-            let _ = ctrl.set_paused(!cfg.features().media_lyrics());
+            let _ = ctrl.set_paused(!features.media_lyrics());
         }
-        if let Some(guard) = &self._clipboard_watcher_guard {
-            guard.set_enabled(cfg.features().clipboard());
+        if let Some(guard) = &self.clipboard_watcher_guard {
+            guard.set_enabled(features.clipboard());
         }
         self.reapply_live_media_with_prev(prev_notch_state);
         if changed {
@@ -464,22 +486,33 @@ impl AppRuntime {
         });
         CommandOutcome::ConfigEffects(Box::new(ConfigSideEffects {
             save_config: changed.then_some(cfg.clone()),
-            sync_hotkeys: Some(hotkey_bindings_for(cfg.features())),
-            apply_shortcuts: Some(cfg.shortcuts().clone()),
+            sync_hotkeys: Some(hotkey_bindings_for(&features)),
+            apply_shortcuts: Some((cfg.shortcuts().clone(), prev_shortcuts)),
             clipboard_limits: changed.then_some((
-                cfg.features().clipboard_max_items(),
-                cfg.features().clipboard_image_cache_mb(),
+                features.clipboard_max_items(),
+                features.clipboard_image_cache_mb(),
             )),
             rescale_notch: true,
             sync_dark_mode: Some(cfg.dark_mode()),
             set_autostart: prev_auto_start.then_some(false),
             sync_telemetry: Some(cfg.needs_telemetry()),
-            sync_agent_server: Some(cfg.features().agent_status()),
-            ensure_media_service: cfg.features().media_lyrics(),
-            ensure_blackhole_service: cfg.features().blackhole(),
-            ensure_clipboard_service: cfg.features().clipboard(),
-            ensure_launcher_service: cfg.features().launcher(),
-            ensure_pin_service: cfg.features().pin_window(),
+            sync_agent_server: Some(features.agent_status()),
+            ensure_media_service: features.media_lyrics(),
+            stop_media_service: !features.media_lyrics(),
+            ensure_blackhole_service: features.blackhole(),
+            stop_blackhole_service: !features.blackhole(),
+            ensure_clipboard_service: features.clipboard(),
+            stop_clipboard_service: !features.clipboard(),
+            ensure_sticky_note_service: features.sticky_note(),
+            stop_sticky_note_service: !features.sticky_note(),
+            ensure_sticker_board_service: features.sticker_board(),
+            stop_sticker_board_service: !features.sticker_board(),
+            ensure_launcher_service: features.launcher(),
+            stop_launcher_service: !features.launcher(),
+            destroy_launcher: !features.launcher(),
+            ensure_pin_service: features.pin_window(),
+            stop_pin_service: !features.pin_window(),
+            close_all_stickers: !features.sticker_board(),
             ..Default::default()
         }))
     }

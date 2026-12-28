@@ -37,6 +37,13 @@ impl TrayController {
     }
 }
 
+impl Drop for TrayController {
+    fn drop(&mut self) {
+        // Release the cloned `EventBus` held inside `tray_icon`'s global static callback.
+        TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
+    }
+}
+
 fn command_for_tray_event(event: &TrayIconEvent) -> Option<AppCommand> {
     match event {
         TrayIconEvent::Click {

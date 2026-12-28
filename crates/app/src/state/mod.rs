@@ -6,22 +6,24 @@ mod windows;
 
 pub(crate) use agent::AgentRuntime;
 pub(crate) use commands::hotkey_bindings_for;
+pub(crate) use windows::WindowSlot;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use agent_status::{ActiveAgentView, AgentEvent};
+use agent_status::{ActiveAgentView, AgentEvent, AgentServer};
 use blackhole::BlackholeService;
 use clipboard::ClipboardService;
 use core_state::{
     AppConfig, AppState, EventBus, NotchAvoidStage, ShortcutsConfig, SidebarTab, StateEvent,
 };
-use gpui_kit::{AnyWindowHandle, Entity, Global, Task};
+use gpui_kit::{AnyWindowHandle, Global, Task};
 use launcher::LauncherService;
 use lyrics::LyricController;
 use media_smtc::{MediaController as _, MediaSessionState, SmtcController};
+use plugins_db::PluginsDb;
 use sticker_board::StickerBoardService;
 use sticky_note::StickyNoteService;
 use tokio::sync::watch;
@@ -45,17 +47,28 @@ use metrics::{build_track_query, log_if_switched_to_idle};
 pub(crate) struct ConfigSideEffects {
     pub(crate) save_config: Option<AppConfig>,
     pub(crate) sync_hotkeys: Option<HotkeyBindings>,
-    pub(crate) apply_shortcuts: Option<ShortcutsConfig>,
+    /// `(target_shortcuts, rollback_shortcuts)` applied on config reset; rolls back config on OS conflict.
+    pub(crate) apply_shortcuts: Option<(ShortcutsConfig, ShortcutsConfig)>,
     pub(crate) clipboard_limits: Option<(usize, u64)>,
     pub(crate) hide_launcher: bool,
+    pub(crate) destroy_launcher: bool,
     pub(crate) hide_sidebar: bool,
+    pub(crate) destroy_sidebar: bool,
     pub(crate) close_all_stickers: bool,
-    pub(crate) unpin_all_silent: bool,
     pub(crate) ensure_media_service: bool,
+    pub(crate) stop_media_service: bool,
     pub(crate) ensure_blackhole_service: bool,
+    pub(crate) stop_blackhole_service: bool,
     pub(crate) ensure_clipboard_service: bool,
+    pub(crate) stop_clipboard_service: bool,
+    pub(crate) ensure_sticky_note_service: bool,
+    pub(crate) stop_sticky_note_service: bool,
+    pub(crate) ensure_sticker_board_service: bool,
+    pub(crate) stop_sticker_board_service: bool,
     pub(crate) ensure_launcher_service: bool,
+    pub(crate) stop_launcher_service: bool,
     pub(crate) ensure_pin_service: bool,
+    pub(crate) stop_pin_service: bool,
     pub(crate) rescale_notch: bool,
     pub(crate) sync_dark_mode: Option<bool>,
     pub(crate) set_autostart: Option<bool>,
@@ -113,41 +126,34 @@ pub(crate) struct AppRuntime {
     pub(super) tray: Option<TrayController>,
     pub(super) media_controller: Option<SmtcController>,
     pub(super) lyric_controller: Option<LyricController>,
-    blackhole_service: Option<BlackholeService>,
-    clipboard_service: Option<ClipboardService>,
-    sticky_note_service: Option<StickyNoteService>,
-    sticker_board_service: Option<StickerBoardService>,
-    launcher_service: LauncherService,
-    launcher_apps_indexed: bool,
-    everything_client: Option<EverythingClient>,
-    pub(super) _clipboard_watcher_guard: Option<ClipboardWatcherGuard>,
+    pub(super) blackhole_service: Option<BlackholeService>,
+    pub(super) clipboard_service: Option<ClipboardService>,
+    pub(super) plugins_db: Option<PluginsDb>,
+    pub(super) sticky_note_service: Option<StickyNoteService>,
+    pub(super) sticker_board_service: Option<StickerBoardService>,
+    pub(super) launcher_service: Option<LauncherService>,
+    pub(super) launcher_apps_indexed: bool,
+    pub(super) everything_client: Option<EverythingClient>,
+    pub(super) clipboard_watcher_guard: Option<ClipboardWatcherGuard>,
     pub(super) telemetry_service: TelemetryService,
     pub(super) agent_runtime: AgentRuntime,
     pub(super) hotkey_guard: Option<Arc<GlobalHotkeyHandle>>,
-    pin_window_handle: Option<PinWindowHandle>,
+    pub(super) pin_window_handle: Option<PinWindowHandle>,
     pub(super) pin_window_guard: Option<PinWindowGuard>,
     pub(super) last_lyric_request: Option<(String, u64)>,
     pub(super) live_media: MediaSessionState,
-    notch_window: Option<AnyWindowHandle>,
-    sidebar_window: Option<AnyWindowHandle>,
-    sidebar_view: Option<Entity<SidebarView>>,
-    launcher_window: Option<AnyWindowHandle>,
-    launcher_view: Option<Entity<LauncherView>>,
-    settings_window: Option<AnyWindowHandle>,
-    settings_view: Option<Entity<SettingsWindow>>,
-    clipboard_detail_window: Option<AnyWindowHandle>,
-    clipboard_detail_view: Option<Entity<ClipboardDetailWindow>>,
-    tray_menu_window: Option<AnyWindowHandle>,
-    tray_menu_view: Option<Entity<TrayMenuView>>,
-    tray_menu_open: bool,
-    tray_menu_last_hidden: Option<Instant>,
-    sticker_windows: HashMap<String, AnyWindowHandle>,
-    notch_platform_handle: Option<PlatformWindowHandle>,
-    sidebar_platform_handle: Option<PlatformWindowHandle>,
-    launcher_platform_handle: Option<PlatformWindowHandle>,
-    settings_platform_handle: Option<PlatformWindowHandle>,
-    clipboard_detail_platform_handle: Option<PlatformWindowHandle>,
-    tray_menu_platform_handle: Option<PlatformWindowHandle>,
+    pub(super) notch_window: Option<AnyWindowHandle>,
+    pub(super) notch_platform_handle: Option<PlatformWindowHandle>,
+    pub(super) sidebar_slot: WindowSlot<SidebarView>,
+    pub(super) last_sidebar_tab: Option<SidebarTab>,
+    pub(super) launcher_slot: WindowSlot<LauncherView>,
+    pub(super) settings_slot: WindowSlot<SettingsWindow>,
+    pub(super) clipboard_detail_slot: WindowSlot<ClipboardDetailWindow>,
+    pub(super) tray_menu_slot: WindowSlot<TrayMenuView>,
+    pub(super) tray_menu_open: bool,
+    pub(super) tray_menu_last_hidden: Option<Instant>,
+    pub(super) sticker_windows: HashMap<String, AnyWindowHandle>,
+    pub(super) opening_stickers: HashSet<String>,
     pub(super) notch_monitor: Option<MonitorInfo>,
     pub(super) notch_window_rect: Option<PhysicalRect>,
     pub(super) notch_hit_rect: Option<PhysicalRect>,
@@ -173,9 +179,10 @@ impl AppRuntime {
         lyric_controller: Option<LyricController>,
         blackhole_service: Option<BlackholeService>,
         clipboard_service: Option<ClipboardService>,
+        plugins_db: Option<PluginsDb>,
         sticky_note_service: Option<StickyNoteService>,
         sticker_board_service: Option<StickerBoardService>,
-        launcher_service: LauncherService,
+        launcher_service: Option<LauncherService>,
         everything_client: Option<EverythingClient>,
         clipboard_watcher_guard: Option<ClipboardWatcherGuard>,
         telemetry_service: TelemetryService,
@@ -196,7 +203,7 @@ impl AppRuntime {
             lyric_ctrl.request_track(fp.clone(), build_track_query(snapshot));
             last_lyric_request = Some((fp, snapshot.duration_ms()));
         }
-        let launcher_apps_indexed = state.config().features().launcher();
+        let launcher_apps_indexed = state.config().features().launcher() && launcher_service.is_some();
         Self {
             state,
             event_bus,
@@ -205,12 +212,13 @@ impl AppRuntime {
             lyric_controller,
             blackhole_service,
             clipboard_service,
+            plugins_db,
             sticky_note_service,
             sticker_board_service,
             launcher_service,
             launcher_apps_indexed,
             everything_client,
-            _clipboard_watcher_guard: clipboard_watcher_guard,
+            clipboard_watcher_guard,
             telemetry_service,
             agent_runtime,
             hotkey_guard: hotkey_guard.map(Arc::new),
@@ -219,25 +227,17 @@ impl AppRuntime {
             last_lyric_request,
             live_media,
             notch_window: None,
-            sidebar_window: None,
-            sidebar_view: None,
-            launcher_window: None,
-            launcher_view: None,
-            settings_window: None,
-            settings_view: None,
-            clipboard_detail_window: None,
-            clipboard_detail_view: None,
-            tray_menu_window: None,
-            tray_menu_view: None,
+            notch_platform_handle: None,
+            sidebar_slot: WindowSlot::new(),
+            last_sidebar_tab: None,
+            launcher_slot: WindowSlot::new(),
+            settings_slot: WindowSlot::new(),
+            clipboard_detail_slot: WindowSlot::new(),
+            tray_menu_slot: WindowSlot::new(),
             tray_menu_open: false,
             tray_menu_last_hidden: None,
             sticker_windows: HashMap::new(),
-            notch_platform_handle: None,
-            sidebar_platform_handle: None,
-            launcher_platform_handle: None,
-            settings_platform_handle: None,
-            clipboard_detail_platform_handle: None,
-            tray_menu_platform_handle: None,
+            opening_stickers: HashSet::new(),
             notch_monitor: None,
             notch_window_rect: None,
             notch_hit_rect: None,
@@ -271,11 +271,6 @@ impl AppRuntime {
         self.event_bus.clone()
     }
 
-    /// Returns a cloned launcher service handle.
-    pub(crate) fn launcher_service(&self) -> LauncherService {
-        self.launcher_service.clone()
-    }
-
     /// Subscribes to lightweight system telemetry snapshots.
     pub(crate) fn telemetry_receiver(&self) -> TelemetryReceiver {
         self.telemetry_service.subscribe()
@@ -291,11 +286,31 @@ impl AppRuntime {
         self.agent_runtime.subscribe()
     }
 
-    /// Starts or stops the loopback Agent HTTP server and returns the next expiry deadline.
-    pub(crate) fn sync_agent_server(&mut self, enabled: bool) -> Option<Instant> {
+    /// Prepares an Agent server sync, returning `(old_server_to_stop, port_to_start, next_expiry)`
+    /// so blocking socket bind/join can execute off the UI thread.
+    pub(crate) fn prepare_agent_server_sync(
+        &mut self,
+        enabled: bool,
+    ) -> (Option<AgentServer>, Option<u16>, Option<Instant>) {
         let cfg = *self.state.config().agent();
-        self.agent_runtime
-            .sync_server(enabled, &cfg, &self.event_bus)
+        self.agent_runtime.prepare_sync(enabled, &cfg)
+    }
+
+    /// Installs a newly started loopback Agent HTTP server if `agent_status` is still enabled
+    /// on the matching port; otherwise returns it so the caller can stop it off-thread.
+    pub(crate) fn install_agent_server(
+        &mut self,
+        server: AgentServer,
+    ) -> Result<(), AgentServer> {
+        let expected_enabled = !self.quitting && self.state.config().features().agent_status();
+        let expected_port = self.state.config().agent().port();
+        if !expected_enabled || server.port() != expected_port {
+            return Err(server);
+        }
+        if let Some(old) = self.agent_runtime.replace_server(server) {
+            return Err(old);
+        }
+        Ok(())
     }
 
     /// Applies an incoming [`AgentEvent`] and returns the next expiry deadline.

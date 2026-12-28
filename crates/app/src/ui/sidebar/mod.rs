@@ -143,6 +143,23 @@ impl SidebarView {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[sidebar] EventBus lagged; resyncing config");
+                        let updated = this.update(cx, |view, cx| {
+                            let next_config =
+                                cx.global::<AppRuntime>().state().config().clone();
+                            if let Some(next_tab) =
+                                view.active_tab.resolve_available(next_config.features())
+                            {
+                                view.active_tab = next_tab;
+                            }
+                            view.config = next_config;
+                            cx.notify();
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
                     Ok(StateEvent::SidebarVisibilityChanged(_))
                     | Ok(StateEvent::AvoidStageChanged(_))
@@ -158,8 +175,7 @@ impl SidebarView {
                     | Ok(StateEvent::ServicesChanged)
                     | Ok(StateEvent::LauncherVisibilityChanged(_))
                     | Ok(StateEvent::PinFeedback { .. })
-                    | Ok(StateEvent::SettingsToast { .. })
-                    | Err(EventRecvError::Lagged(_)) => {}
+                    | Ok(StateEvent::SettingsToast { .. }) => {}
                     #[cfg(debug_assertions)]
                     Ok(StateEvent::DebugNotchOverrideChanged(_)) => {}
                 }

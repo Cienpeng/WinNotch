@@ -24,20 +24,6 @@ pub(crate) fn spawn_toggle_pin_active(
     .detach();
 }
 
-/// Dispatches batch unpinning without emitting a notch toast (used when disabling `pin_window`).
-pub(crate) fn spawn_unpin_all_silent(handle: PinWindowHandle, cx: &mut AsyncApp) {
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        if let Err(err) = cx
-            .background_executor()
-            .spawn(async move { handle.unpin_all() })
-            .await
-        {
-            tracing::warn!(?err, "[pin-window] silent unpin_all failed");
-        }
-    })
-    .detach();
-}
-
 /// Dispatches batch unpinning on the background executor and publishes notch feedback.
 pub(crate) fn spawn_unpin_all(handle: PinWindowHandle, event_bus: EventBus, cx: &mut AsyncApp) {
     cx.spawn(async move |cx: &mut AsyncApp| {

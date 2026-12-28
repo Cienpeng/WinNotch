@@ -90,8 +90,40 @@ impl StickyNoteTabView {
                             break;
                         }
                     }
+                    Ok(StateEvent::ServicesChanged) => {
+                        if this
+                            .update(cx, |view, cx| {
+                                let next = cx.global::<AppRuntime>().sticky_note_service();
+                                let added = view.service.is_none() && next.is_some();
+                                let removed = view.service.is_some() && next.is_none();
+                                view.service = next;
+                                if removed {
+                                    view._refresh_task = None;
+                                    view.items.clear();
+                                    cx.notify();
+                                } else if added {
+                                    view.refresh_items(cx);
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[sticky-note-ui] EventBus lagged; resyncing");
+                        if this
+                            .update(cx, |view, cx| {
+                                view.service = cx.global::<AppRuntime>().sticky_note_service();
+                                view.refresh_items(cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

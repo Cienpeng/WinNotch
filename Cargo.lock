@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "agent-status"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "dirs 6.0.0",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "blackhole"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "rusqlite",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "clipboard"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "rusqlite",
@@ -1023,7 +1023,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "common"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs 6.0.0",
  "rusqlite",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "core-state"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "serde",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "file-lock"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
 ]
@@ -4057,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "nucleo-matcher",
  "thiserror 2.0.21",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "lyrics"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -4393,7 +4393,7 @@ dependencies = [
 
 [[package]]
 name = "media-smtc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -5329,7 +5329,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pet"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "phf"
@@ -5489,7 +5489,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-window"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -5513,7 +5513,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugins-db"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "rusqlite",
@@ -6843,7 +6843,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "sticker-board"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "image",
@@ -6854,7 +6854,7 @@ dependencies = [
 
 [[package]]
 name = "sticky-note"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "common",
  "plugins-db",
@@ -8235,7 +8235,7 @@ dependencies = [
 
 [[package]]
 name = "win-platform"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "core-state",
  "image",
@@ -8758,7 +8758,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winnotch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agent-status",
  "anyhow",

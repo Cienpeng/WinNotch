@@ -31,7 +31,7 @@ impl AgentRuntime {
             expiry_task: None,
         };
         if enabled {
-            runtime.start_server(cfg.port(), event_bus);
+            runtime.start_server_sync(cfg.port(), event_bus);
         }
         (runtime, event_rx)
     }
@@ -41,31 +41,44 @@ impl AgentRuntime {
         self.watch_tx.subscribe()
     }
 
-    /// Starts or genuinely stops the loopback listener thread and updates decay timers.
-    pub(crate) fn sync_server(
+    /// Clones the inbound `AgentEvent` sender so a background thread can start `AgentServer`.
+    pub(crate) fn event_sender(&self) -> mpsc::UnboundedSender<AgentEvent> {
+        self.event_tx.clone()
+    }
+
+    /// Prepares a server start/stop/restart transition without blocking the GPUI UI thread.
+    ///
+    /// Returns `(old_server_to_stop, port_to_start, next_expiry)`.
+    pub(crate) fn prepare_sync(
         &mut self,
         enabled: bool,
         cfg: &AgentStatusConfig,
-        event_bus: &EventBus,
-    ) -> Option<Instant> {
+    ) -> (Option<AgentServer>, Option<u16>, Option<Instant>) {
         self.manager
             .update_timeouts(cfg.done_display_secs(), cfg.stale_working_secs());
         if !enabled {
-            self.stop_server();
+            let old = self.server.take();
             self.manager.clear();
             self.expiry_task = None;
             self.publish_if_changed(None);
-            return None;
+            return (old, None, None);
         }
         let needs_restart = self
             .server
             .as_ref()
             .is_none_or(|srv| srv.port() != cfg.port());
-        if needs_restart {
-            self.stop_server();
-            self.start_server(cfg.port(), event_bus);
-        }
-        self.manager.next_expiry()
+        let old = if needs_restart {
+            self.server.take()
+        } else {
+            None
+        };
+        let port_to_start = needs_restart.then_some(cfg.port());
+        (old, port_to_start, self.manager.next_expiry())
+    }
+
+    /// Stores a newly bound `AgentServer`, returning any superseded instance.
+    pub(crate) fn replace_server(&mut self, server: AgentServer) -> Option<AgentServer> {
+        self.server.replace(server)
     }
 
     /// Applies an incoming [`AgentEvent`], broadcasts changes, and returns the next expiry deadline.
@@ -101,13 +114,15 @@ impl AgentRuntime {
 
     /// Stops the listener thread, releases the TCP port, and cancels any pending expiry timer.
     pub(crate) fn shutdown(&mut self) {
-        self.stop_server();
+        if let Some(mut server) = self.server.take() {
+            server.stop();
+        }
         self.expiry_task = None;
         self.manager.clear();
         self.publish_if_changed(None);
     }
 
-    fn start_server(&mut self, port: u16, event_bus: &EventBus) {
+    fn start_server_sync(&mut self, port: u16, event_bus: &EventBus) {
         let tx = self.event_tx.clone();
         match AgentServer::start(port, move |event| {
             let _ = tx.send(event);
@@ -120,12 +135,6 @@ impl AgentRuntime {
                     message: format!("Agent 监听启动失败：{err}"),
                 });
             }
-        }
-    }
-
-    fn stop_server(&mut self) {
-        if let Some(mut server) = self.server.take() {
-            server.stop();
         }
     }
 

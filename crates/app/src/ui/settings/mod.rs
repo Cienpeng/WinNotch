@@ -565,7 +565,8 @@ impl SettingsWindow {
                     | Ok(StateEvent::LyricsCacheChanged)
                     | Ok(StateEvent::BlackholeCountChanged(_))
                     | Ok(StateEvent::StickyNotesChanged)
-                    | Ok(StateEvent::StickerBoardChanged) => {
+                    | Ok(StateEvent::StickerBoardChanged)
+                    | Ok(StateEvent::ServicesChanged) => {
                         if this
                             .update(cx, |view, cx| {
                                 if view.active_page == SettingsPage::Features {
@@ -577,8 +578,27 @@ impl SettingsWindow {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[settings] EventBus lagged; resyncing config");
+                        if this
+                            .update(cx, |view, cx| {
+                                view.config = cx.global::<AppRuntime>().state().config().clone();
+                                view.needs_sync_mode_selects = true;
+                                view.needs_sync_scale_input = true;
+                                view.needs_sync_clipboard_inputs = true;
+                                if view.active_page == SettingsPage::Features {
+                                    view.refresh_stats(cx);
+                                    view.refresh_agent_hooks(cx);
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

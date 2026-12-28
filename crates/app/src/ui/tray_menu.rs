@@ -330,8 +330,27 @@ impl TrayMenuView {
                             break;
                         }
                     }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[tray-menu] EventBus lagged; resyncing state");
+                        if this
+                            .update(cx, |view, cx| {
+                                let runtime = cx.global::<AppRuntime>();
+                                let state = runtime.state();
+                                view.config = state.config().clone();
+                                view.sidebar_open = state.is_sidebar_open();
+                                #[cfg(debug_assertions)]
+                                {
+                                    view.debug_override = state.debug_notch_override();
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })

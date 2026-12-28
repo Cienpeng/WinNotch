@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use core_state::{AppCommand, ShortcutsConfig, StateEvent};
+use core_state::{AppCommand, EventBus, ShortcutsConfig, StateEvent};
 use gpui_kit::{AsyncApp, BorrowAppContext as _};
 use lyrics::LyricCache;
 
@@ -8,14 +8,14 @@ const CONFIG_SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 use crate::state::{AppRuntime, ConfigSideEffects};
 use crate::windows::{
-    agent_loop, launcher_window, lazy_services, notch_window, pin_actions, sidebar_window,
-    sticker_window,
+    launcher_window, notch_window, services, sidebar_window, sticker_window,
 };
 
 /// Executes platform, window, and persistence side effects emitted by `AppRuntime::apply_command`.
 ///
-/// Must always be called **outside** any GPUI `App` mutable borrow.
-pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut AsyncApp) {
+/// Must always be called **outside** any GPUI `App` mutable borrow. Every heavy/blocking
+/// operation is spawned off the command loop to prevent head-of-line stalls.
+pub(crate) fn apply_config_effects(effects: ConfigSideEffects, cx: &mut AsyncApp) {
     if let Some(cfg) = effects.save_config {
         let save_gen = cx.update(|app_cx| {
             app_cx.update_global::<AppRuntime, _>(|runtime, _| runtime.begin_config_save(cfg))
@@ -63,10 +63,7 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
     }
 
     if let Some(enabled) = effects.sync_agent_server {
-        let next_expiry = cx.update(|app_cx| {
-            app_cx.update_global::<AppRuntime, _>(|runtime, _| runtime.sync_agent_server(enabled))
-        });
-        agent_loop::reschedule_expiry(next_expiry, cx);
+        services::spawn_sync_agent_server(enabled, cx);
     }
 
     if let Some(bindings) = effects.sync_hotkeys {
@@ -75,8 +72,8 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
         });
     }
 
-    if let Some(shortcuts) = effects.apply_shortcuts {
-        spawn_apply_shortcuts_silent(shortcuts, cx);
+    if let Some((target_shortcuts, rollback_shortcuts)) = effects.apply_shortcuts {
+        spawn_apply_shortcuts_for_reset(target_shortcuts, rollback_shortcuts, cx);
     }
 
     if let Some((max_items, max_image_mb)) = effects.clipboard_limits {
@@ -116,11 +113,15 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
         }
     }
 
-    if effects.hide_launcher {
+    if effects.destroy_launcher {
+        launcher_window::destroy_launcher_now(cx);
+    } else if effects.hide_launcher {
         launcher_window::hide_launcher(cx);
     }
 
-    if effects.hide_sidebar {
+    if effects.destroy_sidebar {
+        sidebar_window::destroy_sidebar_now(cx);
+    } else if effects.hide_sidebar {
         sidebar_window::hide_sidebar(cx);
     }
 
@@ -128,35 +129,46 @@ pub(crate) async fn apply_config_effects(effects: ConfigSideEffects, cx: &mut As
         sticker_window::close_all_sticker_windows(cx);
     }
 
-    if effects.ensure_media_service {
-        lazy_services::ensure_media_services(cx);
+    if effects.stop_media_service {
+        services::spawn_stop_media_services(cx);
+    } else if effects.ensure_media_service {
+        services::spawn_ensure_media_services(cx);
     }
 
-    if effects.ensure_blackhole_service {
-        lazy_services::ensure_blackhole_service(cx);
+    if effects.stop_blackhole_service {
+        services::spawn_stop_blackhole_service(cx);
+    } else if effects.ensure_blackhole_service {
+        services::spawn_ensure_blackhole_service(cx);
     }
 
-    if effects.ensure_clipboard_service {
-        lazy_services::ensure_clipboard_service(cx);
+    if effects.stop_clipboard_service {
+        services::spawn_stop_clipboard_services(cx);
+    } else if effects.ensure_clipboard_service {
+        services::spawn_ensure_clipboard_service(cx);
     }
 
-    if effects.ensure_launcher_service {
-        lazy_services::ensure_launcher_service(cx);
+    if effects.stop_sticky_note_service {
+        services::spawn_stop_sticky_note_service(cx);
+    } else if effects.ensure_sticky_note_service {
+        services::spawn_ensure_sticky_note_service(cx);
     }
 
-    if effects.ensure_pin_service {
-        cx.update(|app_cx| {
-            app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.ensure_pin_window_service();
-            });
-        });
+    if effects.stop_sticker_board_service {
+        services::spawn_stop_sticker_board_service(cx);
+    } else if effects.ensure_sticker_board_service {
+        services::spawn_ensure_sticker_board_service(cx);
     }
 
-    if effects.unpin_all_silent {
-        let handle = cx.update(|app_cx| app_cx.global::<AppRuntime>().pin_window_handle());
-        if let Some(handle) = handle {
-            pin_actions::spawn_unpin_all_silent(handle, cx);
-        }
+    if effects.stop_launcher_service {
+        services::spawn_stop_launcher_services(cx);
+    } else if effects.ensure_launcher_service {
+        services::spawn_ensure_launcher_service(cx);
+    }
+
+    if effects.stop_pin_service {
+        services::spawn_stop_pin_service(cx);
+    } else if effects.ensure_pin_service {
+        services::spawn_ensure_pin_service(cx);
     }
 
     if effects.rescale_notch {
@@ -264,18 +276,32 @@ pub(crate) fn spawn_apply_shortcuts(shortcuts: ShortcutsConfig, is_reset: bool, 
     .detach();
 }
 
-fn spawn_apply_shortcuts_silent(shortcuts: ShortcutsConfig, cx: &mut AsyncApp) {
-    let handle = cx.update(|app_cx| app_cx.global::<AppRuntime>().hotkey_handle());
+/// Applies default shortcuts after a full config reset; if the OS rejects a conflicting hotkey
+/// and rolls back registration, syncs `AppState` and `config.toml` back to `rollback`.
+fn spawn_apply_shortcuts_for_reset(
+    target: ShortcutsConfig,
+    rollback: ShortcutsConfig,
+    cx: &mut AsyncApp,
+) {
+    let (handle, bus) = cx.update(|app_cx| {
+        let runtime = app_cx.global::<AppRuntime>();
+        (runtime.hotkey_handle(), runtime.event_bus())
+    });
     let Some(handle) = handle else {
         return;
     };
     cx.spawn(async move |cx: &mut AsyncApp| {
         let res = cx
             .background_executor()
-            .spawn(async move { handle.apply_shortcuts(shortcuts) })
+            .spawn(async move { handle.apply_shortcuts(target) })
             .await;
         if let Err(err) = res {
-            tracing::warn!(%err, "[hotkey] failed to restore default shortcuts");
+            tracing::warn!(%err, "[hotkey] failed to restore default shortcuts; rolling back config");
+            let _ = bus.send_command(AppCommand::CommitShortcuts(rollback));
+            bus.publish_event(StateEvent::SettingsToast {
+                is_error: true,
+                message: format!("默认快捷键冲突，已保留原快捷键：{err}"),
+            });
         }
     })
     .detach();
@@ -287,6 +313,41 @@ pub(crate) fn handle_open_data_dir() {
     if let Err(err) = win_platform::open_folder(&dir) {
         tracing::warn!(?err, ?dir, "[settings] failed to open data directory");
     }
+}
+
+/// Shared background-clear helper reducing boilerplate across the 5 cache-clear commands.
+fn spawn_clear_store<E, F, OnOk>(
+    log_tag: &'static str,
+    err_toast: &'static str,
+    bus: EventBus,
+    work: F,
+    on_ok: OnOk,
+    cx: &mut AsyncApp,
+) where
+    E: std::fmt::Debug + Send + 'static,
+    F: FnOnce() -> Result<usize, E> + Send + 'static,
+    OnOk: FnOnce(usize, &EventBus) -> String + 'static,
+{
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let result = cx.background_executor().spawn(async move { work() }).await;
+        match result {
+            Ok(removed) => {
+                let message = on_ok(removed, &bus);
+                bus.publish_event(StateEvent::SettingsToast {
+                    is_error: false,
+                    message,
+                });
+            }
+            Err(err) => {
+                tracing::warn!(?err, tag = log_tag, "[settings] failed to clear store");
+                bus.publish_event(StateEvent::SettingsToast {
+                    is_error: true,
+                    message: err_toast.to_owned(),
+                });
+            }
+        }
+    })
+    .detach();
 }
 
 /// Clears the SQLite lyrics cache through the running `LyricController` connection.
@@ -342,35 +403,20 @@ pub(crate) fn spawn_clear_clipboard_history(cx: &mut AsyncApp) {
         let runtime = app_cx.global::<AppRuntime>();
         (runtime.clipboard_service(), runtime.event_bus())
     });
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = cx
-            .background_executor()
-            .spawn(async move {
-                match service {
-                    Some(svc) => svc.clear_unpinned(),
-                    None => clipboard::ClipboardService::open_default()
-                        .and_then(|svc| svc.clear_unpinned()),
-                }
-            })
-            .await;
-        match result {
-            Ok(removed) => {
-                let _ = bus.send_command(AppCommand::NotifyClipboardChanged);
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: false,
-                    message: format!("已清理 {removed} 条未置顶剪贴板记录"),
-                });
-            }
-            Err(err) => {
-                tracing::warn!(?err, "[settings] failed to clear clipboard history");
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: true,
-                    message: "清理剪贴板缓存失败".to_owned(),
-                });
-            }
-        }
-    })
-    .detach();
+    spawn_clear_store(
+        "clipboard",
+        "清理剪贴板缓存失败",
+        bus,
+        move || match service {
+            Some(svc) => svc.clear_unpinned(),
+            None => clipboard::ClipboardService::open_default().and_then(|svc| svc.clear_unpinned()),
+        },
+        |removed, bus| {
+            let _ = bus.send_command(AppCommand::NotifyClipboardChanged);
+            format!("已清理 {removed} 条未置顶剪贴板记录")
+        },
+        cx,
+    );
 }
 
 /// Clears all blackhole index rows without touching original files on disk.
@@ -379,35 +425,20 @@ pub(crate) fn spawn_clear_blackhole_history(cx: &mut AsyncApp) {
         let runtime = app_cx.global::<AppRuntime>();
         (runtime.blackhole_service(), runtime.event_bus())
     });
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let result =
-            cx.background_executor()
-                .spawn(async move {
-                    match service {
-                        Some(svc) => svc.clear_all(),
-                        None => blackhole::BlackholeService::open_default()
-                            .and_then(|svc| svc.clear_all()),
-                    }
-                })
-                .await;
-        match result {
-            Ok(removed) => {
-                let _ = bus.send_command(AppCommand::SyncBlackholeCount(0));
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: false,
-                    message: format!("已清理 {removed} 项文件黑洞索引"),
-                });
-            }
-            Err(err) => {
-                tracing::warn!(?err, "[settings] failed to clear blackhole index");
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: true,
-                    message: "清理文件黑洞索引失败".to_owned(),
-                });
-            }
-        }
-    })
-    .detach();
+    spawn_clear_store(
+        "blackhole",
+        "清理文件黑洞索引失败",
+        bus,
+        move || match service {
+            Some(svc) => svc.clear_all(),
+            None => blackhole::BlackholeService::open_default().and_then(|svc| svc.clear_all()),
+        },
+        |removed, bus| {
+            let _ = bus.send_command(AppCommand::SyncBlackholeCount(0));
+            format!("已清理 {removed} 项文件黑洞索引")
+        },
+        cx,
+    );
 }
 
 /// Clears all sticky notes stored in `plugins.db` and notifies subscribers.
@@ -416,36 +447,20 @@ pub(crate) fn spawn_clear_sticky_notes(cx: &mut AsyncApp) {
         let runtime = app_cx.global::<AppRuntime>();
         (runtime.sticky_note_service(), runtime.event_bus())
     });
-    let Some(service) = service else {
-        bus.publish_event(StateEvent::SettingsToast {
-            is_error: true,
-            message: "贴一贴数据库不可用".to_owned(),
-        });
-        return;
-    };
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = cx
-            .background_executor()
-            .spawn(async move { service.clear() })
-            .await;
-        match result {
-            Ok(removed) => {
-                bus.publish_event(StateEvent::StickyNotesChanged);
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: false,
-                    message: format!("已清理 {removed} 条贴一贴记录"),
-                });
-            }
-            Err(err) => {
-                tracing::warn!(?err, "[settings] failed to clear sticky notes");
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: true,
-                    message: "清理贴一贴记录失败".to_owned(),
-                });
-            }
-        }
-    })
-    .detach();
+    spawn_clear_store(
+        "sticky_notes",
+        "清理贴一贴记录失败",
+        bus,
+        move || match service {
+            Some(svc) => svc.clear(),
+            None => sticky_note::StickyNoteService::open_default().and_then(|svc| svc.clear()),
+        },
+        |removed, bus| {
+            bus.publish_event(StateEvent::StickyNotesChanged);
+            format!("已清理 {removed} 条贴一贴记录")
+        },
+        cx,
+    );
 }
 
 /// Clears all sticker board index records and in-memory screenshots without touching disk files.
@@ -454,36 +469,20 @@ pub(crate) fn spawn_clear_sticker_board(cx: &mut AsyncApp) {
         let runtime = app_cx.global::<AppRuntime>();
         (runtime.sticker_board_service(), runtime.event_bus())
     });
-    let Some(service) = service else {
-        bus.publish_event(StateEvent::SettingsToast {
-            is_error: true,
-            message: "贴图板数据库不可用".to_owned(),
-        });
-        return;
-    };
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let result = cx
-            .background_executor()
-            .spawn(async move { service.clear() })
-            .await;
-        match result {
-            Ok(removed) => {
-                bus.publish_event(StateEvent::StickerBoardChanged);
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: false,
-                    message: format!("已清理 {removed} 张贴图板记录"),
-                });
-            }
-            Err(err) => {
-                tracing::warn!(?err, "[settings] failed to clear sticker board");
-                bus.publish_event(StateEvent::SettingsToast {
-                    is_error: true,
-                    message: "清理贴图板记录失败".to_owned(),
-                });
-            }
-        }
-    })
-    .detach();
+    spawn_clear_store(
+        "sticker_board",
+        "清理贴图板记录失败",
+        bus,
+        move || match service {
+            Some(svc) => svc.clear(),
+            None => sticker_board::StickerBoardService::open_default().and_then(|svc| svc.clear()),
+        },
+        |removed, bus| {
+            bus.publish_event(StateEvent::StickerBoardChanged);
+            format!("已清理 {removed} 张贴图板记录")
+        },
+        cx,
+    );
 }
 
 /// Unpins the currently displayed sticky note on a background executor and broadcasts updates.

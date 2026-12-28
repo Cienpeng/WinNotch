@@ -378,36 +378,7 @@ impl NotchView {
                 }
             }
             StateEvent::ServicesChanged => {
-                let (next_media_ctrl, next_lyric_ctrl, next_notch_state) = {
-                    let runtime = cx.global::<AppRuntime>();
-                    (
-                        runtime.media_controller(),
-                        runtime.lyric_controller(),
-                        runtime.state().notch_state(),
-                    )
-                };
-                if self.media_controller.is_none()
-                    && let Some(ctrl) = next_media_ctrl
-                {
-                    self.live_media = ctrl.state();
-                    self.notch_state = next_notch_state;
-                    if self.config.features().media_lyrics() {
-                        self.cover_cache.sync_async(&self.live_media, cx);
-                    }
-                    self.cached_media.invalidate();
-                    self._media_task = Self::spawn_media_listener(ctrl.clone(), cx);
-                    self.media_controller = Some(ctrl);
-                }
-                if self.lyric_controller.is_none()
-                    && let Some(ctrl) = next_lyric_ctrl
-                {
-                    if self.config.features().media_lyrics() {
-                        self.live_lyrics = ctrl.state();
-                    }
-                    self.cached_media.invalidate();
-                    self._lyric_task = Self::spawn_lyric_listener(ctrl.clone(), cx);
-                    self.lyric_controller = Some(ctrl);
-                }
+                self.sync_services_from_runtime(cx);
             }
             StateEvent::ClipboardHistoryChanged
             | StateEvent::LyricsCacheChanged
@@ -419,6 +390,92 @@ impl NotchView {
             | StateEvent::QuitRequested => {}
         }
         self.last_frame_at = Instant::now();
+    }
+
+    /// Re-synchronizes all runtime-backed state after an `EventBus` lag notification.
+    pub(super) fn resync_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let (cfg, notch_state, avoid_stage, blackhole_count) = {
+            let runtime = cx.global::<AppRuntime>();
+            let state = runtime.state();
+            (
+                state.config().clone(),
+                state.notch_state(),
+                state.avoid_stage(),
+                state.blackhole_count(),
+            )
+        };
+        #[cfg(debug_assertions)]
+        let debug_override = cx.global::<AppRuntime>().state().debug_notch_override();
+
+        self.apply_state_event(StateEvent::ConfigChanged(cfg), cx);
+        self.apply_state_event(StateEvent::AvoidStageChanged(avoid_stage), cx);
+        self.apply_state_event(StateEvent::NotchStateChanged(notch_state), cx);
+        self.blackhole_count = blackhole_count;
+        #[cfg(debug_assertions)]
+        {
+            self.debug_override = debug_override;
+        }
+        self.sync_services_from_runtime(cx);
+        self.last_frame_at = Instant::now();
+    }
+
+    fn sync_services_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let (next_media_ctrl, next_lyric_ctrl, next_sticky_svc, next_notch_state) = {
+            let runtime = cx.global::<AppRuntime>();
+            (
+                runtime.media_controller(),
+                runtime.lyric_controller(),
+                runtime.sticky_note_service(),
+                runtime.state().notch_state(),
+            )
+        };
+        match (self.media_controller.is_some(), next_media_ctrl) {
+            (false, Some(ctrl)) => {
+                self.live_media = ctrl.state();
+                self.notch_state = next_notch_state;
+                if self.config.features().media_lyrics() {
+                    self.cover_cache.sync_async(&self.live_media, cx);
+                }
+                self.cached_media.invalidate();
+                self._media_task = Self::spawn_media_listener(ctrl.clone(), cx);
+                self.media_controller = Some(ctrl);
+            }
+            (true, None) => {
+                self.media_controller = None;
+                self._media_task = Task::ready(());
+                self.live_media = MediaSessionState::NoSession;
+                self.cover_cache.clear(cx);
+                self.cached_media.clear();
+            }
+            _ => {}
+        }
+        match (self.lyric_controller.is_some(), next_lyric_ctrl) {
+            (false, Some(ctrl)) => {
+                if self.config.features().media_lyrics() {
+                    self.live_lyrics = ctrl.state();
+                }
+                self.cached_media.invalidate();
+                self._lyric_task = Self::spawn_lyric_listener(ctrl.clone(), cx);
+                self.lyric_controller = Some(ctrl);
+            }
+            (true, None) => {
+                self.lyric_controller = None;
+                self._lyric_task = Task::ready(());
+                self.live_lyrics = TrackLyricsState::Idle;
+                self.cached_media.invalidate();
+            }
+            _ => {}
+        }
+        let sticky_added = self.sticky_note_service.is_none() && next_sticky_svc.is_some();
+        let sticky_removed = self.sticky_note_service.is_some() && next_sticky_svc.is_none();
+        self.sticky_note_service = next_sticky_svc;
+        if sticky_removed {
+            self._sticky_note_task = None;
+            self.sticky_note.set_active(None);
+            self.sticky_note.stop_timer();
+        } else if sticky_added && self.config.features().sticky_note() {
+            self.refresh_sticky_note_async(cx);
+        }
     }
 
     pub(super) fn clear_pin_feedback(&mut self) {

@@ -14,7 +14,7 @@ use crate::{
     NotchState, ShortcutsConfig, SidebarTab, UiScale,
 };
 
-const EVENT_CHANNEL_CAPACITY: usize = 64;
+const EVENT_CHANNEL_CAPACITY: usize = 128;
 
 /// File drag-and-drop lifecycle events forwarded from Win32 OLE `IDropTarget`.
 #[derive(Debug, Clone, PartialEq, Eq)]

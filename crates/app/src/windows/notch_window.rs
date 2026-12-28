@@ -1,15 +1,15 @@
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, Result, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, point,
-    size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Result, Task, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowKind, WindowOptions, point, size,
 };
 use win_platform::{MonitorInfo, PhysicalRect, PlatformWindowHandle};
 
-use crate::state::AppRuntime;
 use crate::theme::{notch_canvas_size, window_px};
 use crate::ui::notch::NotchView;
+use crate::windows::common::register_window_platform_handle;
 
-/// Opens the transparent, frameless top-center `notch_win` window and applies Win32 platform hooks.
+/// Opens the transparent, frameless top-center `notch_win` window (initially hidden until
+/// [`apply_notch_platform_and_redock`] configures Win32 styles outside any GPUI `App` borrow).
 ///
 /// Uses `App::open_window` directly rather than `gpui_kit::open_window` so `notch_win` bypasses
 /// `gpui_component`'s opaque `Root` theme background and window border wrapper.
@@ -20,7 +20,7 @@ pub(crate) fn open_notch_window(cx: &mut App) -> Task<Result<AnyWindowHandle>> {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
-        show: true,
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -32,10 +32,38 @@ pub(crate) fn open_notch_window(cx: &mut App) -> Task<Result<AnyWindowHandle>> {
 
     let task = cx.open_window(options, move |window, cx| {
         window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-        configure_notch_platform(window, cx);
+        register_window_platform_handle(
+            window,
+            "notch_win",
+            false,
+            |runtime, hwnd| runtime.set_notch_platform_handle(hwnd),
+            cx,
+        );
         cx.new(NotchView::new)
     });
     cx.spawn(async move |_| Ok(task.await?.into()))
+}
+
+/// Applies Win32 floating/no-activate/click-through styles (`SWP_FRAMECHANGED`), docks `notch_win`
+/// top-center, and reveals it when `show` is `true`.
+///
+/// Must be called **outside** any GPUI `App` borrow because `SetWindowPos` synchronously emits
+/// `WM_SIZE` / `WM_MOVE` / `WM_NCCALCSIZE` callbacks that re-enter GPUI's `App` context.
+pub(crate) fn apply_notch_platform_and_redock(
+    hwnd: PlatformWindowHandle,
+    show: bool,
+) -> (Option<MonitorInfo>, Option<PhysicalRect>) {
+    if let Err(err) = win_platform::configure_notch_window(hwnd) {
+        tracing::warn!(?err, "failed to configure notch_win HWND styles");
+    }
+    if let Err(err) = win_platform::set_click_through(hwnd, true) {
+        tracing::warn!(?err, "failed to enable initial notch_win click-through");
+    }
+    let result = redock_notch_window(hwnd);
+    if show && let Err(err) = win_platform::set_window_visible(hwnd, true) {
+        tracing::warn!(?err, "failed to reveal notch_win after docking");
+    }
+    result
 }
 
 /// Docks `notch_win` top-center (`y = monitor.top`) and returns its refreshed monitor & window rect.
@@ -57,33 +85,6 @@ pub(crate) fn redock_notch_window(
     };
     let rect = win_platform::window_physical_rect(hwnd).ok();
     (monitor, rect)
-}
-
-fn configure_notch_platform(window: &Window, cx: &mut App) {
-    match win_platform::handle_from_window(window) {
-        Ok(hwnd) => {
-            if let Err(err) = win_platform::configure_notch_window(hwnd) {
-                tracing::warn!(?err, "failed to configure notch_win HWND styles");
-            }
-            if let Err(err) = win_platform::set_click_through(hwnd, true) {
-                tracing::warn!(?err, "failed to enable initial notch_win click-through");
-            }
-            let initial_monitor = win_platform::monitor_for_window(hwnd)
-                .or_else(|_| win_platform::primary_monitor())
-                .ok();
-            let initial_rect = win_platform::window_physical_rect(hwnd).ok();
-            cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.set_notch_platform_handle(hwnd);
-                if let Some(monitor) = initial_monitor {
-                    runtime.set_notch_monitor(monitor);
-                }
-                if let Some(rect) = initial_rect {
-                    runtime.set_notch_window_rect(rect);
-                }
-            });
-        }
-        Err(err) => tracing::warn!(?err, "failed to extract notch_win platform handle"),
-    }
 }
 
 fn notch_window_bounds(canvas_w: f32, canvas_h: f32, cx: &App) -> Bounds<gpui_kit::Pixels> {

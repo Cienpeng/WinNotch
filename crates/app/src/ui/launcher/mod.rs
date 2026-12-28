@@ -14,9 +14,10 @@ use core_state::{AppCommand, EventBus, EventRecvError, FeatureToggles, StateEven
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, ScrollHandle, Styled as _,
-    Subscription, Task, Window, actions, point, px, rgba, transparent_black,
+    App, AppContext as _, AsyncApp, BorrowAppContext as _, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
+    ScrollHandle, Styled as _, Subscription, Task, Window, actions, point, px, rgba,
+    transparent_black,
 };
 use launcher::{CalcResult, GroupCount, LauncherService, SearchResult, SearchTab};
 use win_platform::EverythingClient;
@@ -113,18 +114,17 @@ impl LauncherView {
             blackhole_service,
             ui_scale,
             features,
-        ) = {
-            let runtime = cx.global::<AppRuntime>();
+        ) = cx.update_global::<AppRuntime, _>(|runtime, _| {
             (
                 runtime.event_bus(),
-                runtime.launcher_service(),
+                runtime.get_or_init_launcher_service(),
                 runtime.everything_client(),
                 runtime.clipboard_service(),
                 runtime.blackhole_service(),
                 runtime.state().config().ui_scale_factor(),
                 *runtime.state().config().features(),
             )
-        };
+        });
 
         let query_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索应用、文件、剪贴板、系统指令或表达式…")
@@ -279,34 +279,29 @@ impl LauncherView {
                     Ok(StateEvent::ServicesChanged) => {
                         if this
                             .update(cx, |view, cx| {
-                                let (ev, cb, bh) = {
-                                    let runtime = cx.global::<AppRuntime>();
-                                    (
-                                        runtime.everything_client(),
-                                        runtime.clipboard_service(),
-                                        runtime.blackhole_service(),
-                                    )
+                                view.sync_services_from_runtime(cx);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[launcher] EventBus lagged; resyncing state");
+                        if this
+                            .update(cx, |view, cx| {
+                                let (ui_scale, features) = {
+                                    let cfg = cx.global::<AppRuntime>().state().config();
+                                    (cfg.ui_scale_factor(), *cfg.features())
                                 };
-                                let ev_added = view.everything_client.is_none() && ev.is_some();
-                                let cb_added = view.clipboard_service.is_none() && cb.is_some();
-                                if view.everything_client.is_none() {
-                                    view.everything_client = ev;
-                                    if ev_added {
-                                        view.everything_available = true;
-                                    }
+                                view.ui_scale = ui_scale;
+                                view.features = features;
+                                if !view.features.clipboard() {
+                                    view.clipboard_hits.clear();
+                                    view.rebuild_aggregated_results();
                                 }
-                                if view.clipboard_service.is_none() {
-                                    view.clipboard_service = cb;
-                                }
-                                if view.blackhole_service.is_none() {
-                                    view.blackhole_service = bh;
-                                }
-                                if view.is_visible
-                                    && !view.query.trim().is_empty()
-                                    && (ev_added || cb_added)
-                                {
-                                    view.run_search(cx);
-                                }
+                                view.sync_services_from_runtime(cx);
+                                cx.notify();
                             })
                             .is_err()
                         {
@@ -314,10 +309,38 @@ impl LauncherView {
                         }
                     }
                     Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
-                    Ok(_) | Err(EventRecvError::Lagged(_)) => {}
+                    Ok(_) => {}
                 }
             }
         })
+    }
+
+    fn sync_services_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let (ev, cb, bh) = {
+            let runtime = cx.global::<AppRuntime>();
+            (
+                runtime.everything_client(),
+                runtime.clipboard_service(),
+                runtime.blackhole_service(),
+            )
+        };
+        let ev_added = self.everything_client.is_none() && ev.is_some();
+        let cb_added = self.clipboard_service.is_none() && cb.is_some();
+        self.everything_client = ev;
+        if ev_added {
+            self.everything_available = true;
+        } else if self.everything_client.is_none() {
+            self.everything_available = false;
+        }
+        self.clipboard_service = cb;
+        if self.clipboard_service.is_none() && !self.clipboard_hits.is_empty() {
+            self.clipboard_hits.clear();
+            self.rebuild_aggregated_results();
+        }
+        self.blackhole_service = bh;
+        if self.is_visible && !self.query.trim().is_empty() && (ev_added || cb_added) {
+            self.run_search(cx);
+        }
     }
 }
 

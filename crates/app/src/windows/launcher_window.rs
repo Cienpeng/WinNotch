@@ -1,11 +1,8 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use anyhow::anyhow;
+use core_state::AppCommand;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, BorrowAppContext as _, Bounds, Entity, Result,
-    Styled as _, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowKind, WindowOptions, point, size, transparent_black,
+    Styled as _, Task, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
+    WindowOptions, point, size, transparent_black,
 };
 use win_platform::PlatformWindowHandle;
 
@@ -14,9 +11,10 @@ use crate::theme::{
     LAUNCHER_COMPACT_HEIGHT, LAUNCHER_HEIGHT, LAUNCHER_TOP_RATIO, LAUNCHER_WIDTH, window_px,
 };
 use crate::ui::launcher::LauncherView;
-
-const FALLBACK_DISPLAY_WIDTH: f32 = 1280.0;
-const FALLBACK_DISPLAY_HEIGHT: f32 = 800.0;
+use crate::windows::common::{
+    IDLE_TEARDOWN_DELAY, destroy_slot_now, open_window_with_view, primary_visible_area,
+    register_window_platform_handle, schedule_idle_teardown,
+};
 
 /// Pre-creates the centered fully transparent floating `launcher_win`, hidden by default.
 pub(crate) fn open_launcher_window(
@@ -41,25 +39,36 @@ pub(crate) fn open_launcher_window(
         ..Default::default()
     };
 
-    let built = Rc::new(RefCell::new(None));
-    let window = cx.open_window(options, {
-        let built = built.clone();
-        move |window, cx| {
-            window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-            configure_launcher_platform(window, cx);
-            let view = cx.new(|cx| LauncherView::new(window, cx));
-            *built.borrow_mut() = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx).bg(transparent_black()))
-        }
-    });
-
-    cx.spawn(async move |_| {
-        let window = window.await?;
-        let view = built
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| anyhow!("launcher_win failed to construct LauncherView"))?;
-        Ok((window.into(), view))
+    open_window_with_view(options, "launcher_win", cx, move |window, cx| {
+        window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+        register_window_platform_handle(
+            window,
+            "launcher_win",
+            false,
+            |runtime, hwnd| runtime.launcher_slot_mut().set_platform(hwnd),
+            cx,
+        );
+        window.on_window_should_close(cx, move |_, cx| {
+            let (allow_close, bus) = {
+                let runtime = cx.global::<AppRuntime>();
+                (
+                    runtime.is_quitting() || !runtime.launcher_slot().has_window(),
+                    runtime.event_bus(),
+                )
+            };
+            if allow_close {
+                return true;
+            }
+            if let Err(err) = bus.send_command(AppCommand::SetLauncherOpen(false)) {
+                tracing::warn!(?err, "failed to hide launcher_win on WM_CLOSE");
+            }
+            false
+        });
+        let view = cx.new(|cx| LauncherView::new(window, cx));
+        let root = cx.new(|cx| {
+            gpui_kit::base::Root::new(view.clone(), window, cx).bg(transparent_black())
+        });
+        (view, root)
     })
 }
 
@@ -73,74 +82,115 @@ pub(crate) fn apply_launcher_platform(hwnd: PlatformWindowHandle) {
 /// Centers, shows, and grabs foreground focus for `launcher_win` cleanly outside `App` borrows.
 pub(crate) async fn show_launcher(cx: &mut AsyncApp) {
     let (existing, platform_handle, ui_scale) = cx.update(|app_cx| {
-        let runtime = app_cx.global::<AppRuntime>();
-        (
-            runtime.launcher_window(),
-            runtime.launcher_platform_handle(),
-            runtime.state().config().ui_scale_factor(),
-        )
+        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+            runtime.launcher_slot_mut().cancel_teardown();
+            let slot = runtime.launcher_slot();
+            (
+                slot.get(),
+                slot.platform(),
+                runtime.state().config().ui_scale_factor(),
+            )
+        })
     });
 
-    let (handle, view, hwnd) = match existing {
-        Some((handle, view)) => (handle, view, platform_handle),
-        None => {
-            let open_task = cx.update(|app_cx| open_launcher_window(false, app_cx));
-            match open_task.await {
-                Ok((handle, view)) => {
-                    let hwnd = cx.update(|app_cx| {
-                        app_cx.update_global::<AppRuntime, _>(|runtime, _| {
-                            runtime.set_launcher_window(handle, view.clone());
-                            runtime.launcher_platform_handle()
+    // Validate existing handle and recover cleanly if its underlying HWND died.
+    if let Some((handle, view)) = existing {
+        let alive = cx.update(|app_cx| handle.update(app_cx, |_, _, _| ()).is_ok());
+        if alive {
+            let shown_ok = present_launcher_hwnd(platform_handle, ui_scale);
+            if shown_ok {
+                let updated = cx.update(|app_cx| {
+                    handle
+                        .update(app_cx, |_, window, cx| {
+                            view.update(cx, |v, cx| v.on_shown(ui_scale, window, cx));
+                            window.bounds_changed(cx);
                         })
-                    });
-                    if let Some(hwnd) = hwnd {
-                        apply_launcher_platform(hwnd);
-                    }
-                    (handle, view, hwnd)
-                }
-                Err(err) => {
-                    tracing::error!(?err, "failed to open launcher_win");
+                        .is_ok()
+                });
+                if updated {
                     return;
                 }
             }
         }
-    };
-
-    if let Some(hwnd) = hwnd {
-        if let Err(err) = win_platform::dock_launcher_center(
-            hwnd,
-            LAUNCHER_WIDTH * ui_scale,
-            LAUNCHER_COMPACT_HEIGHT * ui_scale,
-            LAUNCHER_TOP_RATIO,
-        ) {
-            tracing::warn!(?err, "failed to position launcher_win");
-        }
-        if let Err(err) = win_platform::reapply_launcher_dwm_no_shadow(hwnd) {
-            tracing::warn!(
-                ?err,
-                "failed to reapply launcher_win DWM no-shadow attributes"
-            );
-        }
-        if let Err(err) = win_platform::show_and_focus_window(hwnd) {
-            tracing::warn!(?err, "failed to show and focus launcher_win");
-        }
+        cx.update(|app_cx| {
+            app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+                runtime.launcher_slot_mut().take();
+            });
+        });
     }
 
-    cx.update(|app_cx| {
-        let _ = handle.update(app_cx, |_, window, cx| {
-            view.update(cx, |v, cx| v.on_shown(ui_scale, window, cx));
-            window.bounds_changed(cx);
-        });
-    });
+    let open_task = cx.update(|app_cx| open_launcher_window(false, app_cx));
+    match open_task.await {
+        Ok((handle, view)) => {
+            let (hwnd, still_open) = cx.update(|app_cx| {
+                app_cx.update_global::<AppRuntime, _>(|runtime, _| {
+                    let still_open = !runtime.is_quitting()
+                        && runtime.state().config().features().launcher()
+                        && runtime.state().is_launcher_open();
+                    if still_open {
+                        runtime.launcher_slot_mut().set(handle, view.clone());
+                    } else {
+                        runtime.launcher_slot_mut().take();
+                    }
+                    (runtime.launcher_slot().platform(), still_open)
+                })
+            });
+            if !still_open {
+                cx.update(|app_cx| {
+                    let _ = handle.update(app_cx, |_, window, _| window.remove_window());
+                });
+                return;
+            }
+            if let Some(hwnd) = hwnd {
+                apply_launcher_platform(hwnd);
+            }
+            present_launcher_hwnd(hwnd, ui_scale);
+            cx.update(|app_cx| {
+                let _ = handle.update(app_cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.on_shown(ui_scale, window, cx));
+                    window.bounds_changed(cx);
+                });
+            });
+        }
+        Err(err) => tracing::error!(?err, "failed to open launcher_win"),
+    }
+}
+
+fn present_launcher_hwnd(hwnd: Option<PlatformWindowHandle>, ui_scale: f32) -> bool {
+    let Some(hwnd) = hwnd else {
+        return true;
+    };
+    if let Err(err) = win_platform::dock_launcher_center(
+        hwnd,
+        LAUNCHER_WIDTH * ui_scale,
+        LAUNCHER_COMPACT_HEIGHT * ui_scale,
+        LAUNCHER_TOP_RATIO,
+    ) {
+        tracing::warn!(?err, "failed to position launcher_win");
+    }
+    if let Err(err) = win_platform::reapply_launcher_dwm_no_shadow(hwnd) {
+        tracing::warn!(
+            ?err,
+            "failed to reapply launcher_win DWM no-shadow attributes"
+        );
+    }
+    match win_platform::show_and_focus_window(hwnd) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(?err, "failed to show and focus launcher_win");
+            false
+        }
+    }
 }
 
 /// Resizes `launcher_win` between compact input-only and expanded results heights outside `App` borrows.
 pub(crate) fn resize_launcher(cx: &mut AsyncApp, expanded: bool) {
     let (existing, platform_handle, ui_scale) = cx.update(|app_cx| {
         let runtime = app_cx.global::<AppRuntime>();
+        let slot = runtime.launcher_slot();
         (
-            runtime.launcher_window(),
-            runtime.launcher_platform_handle(),
+            slot.get(),
+            slot.platform(),
             runtime.state().config().ui_scale_factor(),
         )
     });
@@ -167,14 +217,11 @@ pub(crate) fn resize_launcher(cx: &mut AsyncApp, expanded: bool) {
     }
 }
 
-/// Clears launcher input/state and hides `launcher_win` cleanly outside `App` borrows.
+/// Clears launcher input/state, hides `launcher_win`, and schedules idle delayed teardown.
 pub(crate) fn hide_launcher(cx: &mut AsyncApp) {
     let (existing, platform_handle) = cx.update(|app_cx| {
-        let runtime = app_cx.global::<AppRuntime>();
-        (
-            runtime.launcher_window(),
-            runtime.launcher_platform_handle(),
-        )
+        let slot = app_cx.global::<AppRuntime>().launcher_slot();
+        (slot.get(), slot.platform())
     });
 
     if let Some((handle, view)) = existing {
@@ -185,37 +232,37 @@ pub(crate) fn hide_launcher(cx: &mut AsyncApp) {
         });
     }
 
-    if let Some(hwnd) = platform_handle
-        && let Err(err) = win_platform::set_window_visible(hwnd, false)
-    {
-        tracing::warn!(?err, "failed to hide launcher_win");
+    if let Some(hwnd) = platform_handle {
+        if let Err(err) = win_platform::set_window_visible(hwnd, false) {
+            tracing::warn!(?err, "failed to hide launcher_win");
+        }
+        schedule_idle_teardown(
+            "launcher_win",
+            IDLE_TEARDOWN_DELAY,
+            AppRuntime::launcher_slot_mut,
+            |runtime| runtime.state().is_launcher_open(),
+            cx,
+        );
+    } else {
+        destroy_launcher_now(cx);
     }
 }
 
-fn configure_launcher_platform(window: &Window, cx: &mut App) {
-    match win_platform::handle_from_window(window) {
-        Ok(hwnd) => {
-            cx.update_global::<AppRuntime, _>(|runtime, _| {
-                runtime.set_launcher_platform_handle(hwnd);
+/// Immediately clears transient assets and destroys `launcher_win` (on toggle-off or Quit).
+pub(crate) fn destroy_launcher_now(cx: &mut AsyncApp) {
+    let existing = cx.update(|app_cx| app_cx.global::<AppRuntime>().launcher_slot().get());
+    if let Some((handle, view)) = existing {
+        cx.update(|app_cx| {
+            let _ = handle.update(app_cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.on_hidden(window, cx));
             });
-        }
-        Err(err) => tracing::warn!(?err, "failed to extract launcher_win platform handle"),
+        });
     }
+    destroy_slot_now("launcher_win", AppRuntime::launcher_slot_mut, cx);
 }
 
 fn launcher_window_bounds(ui_scale: f32, cx: &App) -> Bounds<gpui_kit::Pixels> {
-    let (origin_x, origin_y, area_width, area_height) = cx
-        .primary_display()
-        .map(|display| {
-            let bounds = display.visible_bounds();
-            (
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            )
-        })
-        .unwrap_or((0.0, 0.0, FALLBACK_DISPLAY_WIDTH, FALLBACK_DISPLAY_HEIGHT));
+    let (origin_x, origin_y, area_width, area_height) = primary_visible_area(cx);
 
     let width = (LAUNCHER_WIDTH * ui_scale).min(area_width).max(320.0);
     let height = (LAUNCHER_COMPACT_HEIGHT * ui_scale)

@@ -22,45 +22,56 @@ impl NotchView {
     pub(super) fn spawn_event_listener(event_bus: EventBus, cx: &mut Context<Self>) -> Task<()> {
         let mut rx = event_bus.subscribe();
         cx.spawn(async move |this, cx: &mut AsyncApp| {
-            while let Ok(event) = rx.recv().await.or_else(|err| match err {
-                EventRecvError::Closed => Err(()),
-                EventRecvError::Lagged(_) => Ok(StateEvent::SidebarVisibilityChanged(false)),
-            }) {
-                if matches!(event, StateEvent::QuitRequested) {
-                    break;
-                }
-                let relevant = matches!(
-                    event,
-                    StateEvent::ConfigChanged(_)
-                        | StateEvent::AvoidStageChanged(_)
-                        | StateEvent::NotchStateChanged(_)
-                        | StateEvent::BlackholeDragActiveChanged(_)
-                        | StateEvent::BlackholeCountChanged(_)
-                        | StateEvent::BlackholeFilesIngested { .. }
-                        | StateEvent::PinFeedback { .. }
-                        | StateEvent::StickyNotesChanged
-                        | StateEvent::ServicesChanged
-                ) || {
-                    #[cfg(debug_assertions)]
-                    {
-                        matches!(event, StateEvent::DebugNotchOverrideChanged(_))
+            loop {
+                match rx.recv().await {
+                    Ok(StateEvent::QuitRequested) | Err(EventRecvError::Closed) => break,
+                    Err(EventRecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "[notch-ui] EventBus lagged; resyncing full state");
+                        if this
+                            .update(cx, |view, cx| {
+                                view.resync_from_runtime(cx);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                    #[cfg(not(debug_assertions))]
-                    {
-                        false
+                    Ok(event) => {
+                        let relevant = matches!(
+                            event,
+                            StateEvent::ConfigChanged(_)
+                                | StateEvent::AvoidStageChanged(_)
+                                | StateEvent::NotchStateChanged(_)
+                                | StateEvent::BlackholeDragActiveChanged(_)
+                                | StateEvent::BlackholeCountChanged(_)
+                                | StateEvent::BlackholeFilesIngested { .. }
+                                | StateEvent::PinFeedback { .. }
+                                | StateEvent::StickyNotesChanged
+                                | StateEvent::ServicesChanged
+                        ) || {
+                            #[cfg(debug_assertions)]
+                            {
+                                matches!(event, StateEvent::DebugNotchOverrideChanged(_))
+                            }
+                            #[cfg(not(debug_assertions))]
+                            {
+                                false
+                            }
+                        };
+                        if !relevant {
+                            continue;
+                        }
+                        if this
+                            .update(cx, |view, cx| {
+                                view.apply_state_event(event, cx);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                };
-                if !relevant {
-                    continue;
-                }
-                if this
-                    .update(cx, |view, cx| {
-                        view.apply_state_event(event, cx);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
                 }
             }
         })
