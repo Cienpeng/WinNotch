@@ -1,9 +1,10 @@
 use agent_status::AgentHookInfo;
+use common::format_file_size;
 use core_state::{AppCommand, AppConfig, EventBus, FeatureId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputState, NumberInput};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px,
 };
@@ -11,7 +12,7 @@ use gpui_kit::{
 use super::CacheStats;
 use super::agent_card::AgentHookCallbacks;
 use super::components::{
-    BadgeTone, format_bytes, page_header, section_card, status_badge, toggle_switch, usage_row,
+    BadgeTone, feature_card_header, page_header, section_card, status_badge, usage_row,
 };
 use super::dispatch_command;
 
@@ -34,7 +35,7 @@ pub(super) fn render_features_page(
     let lyrics_footer = {
         let bus = event_bus.clone();
         let meta = match stats.lyrics_count {
-            Some(count) => format!("{count} 首 · {}", format_bytes(stats.lyrics_bytes)),
+            Some(count) => format!("{count} 首 · {}", format_file_size(stats.lyrics_bytes)),
             None => "统计中…".to_owned(),
         };
         usage_row("clear-lyrics", meta, cx, move || {
@@ -45,7 +46,7 @@ pub(super) fn render_features_page(
     let blackhole_footer = {
         let bus = event_bus.clone();
         let meta = match stats.blackhole_count {
-            Some(count) => format!("{count} 项 · {}", format_bytes(stats.blackhole_bytes)),
+            Some(count) => format!("{count} 项 · {}", format_file_size(stats.blackhole_bytes)),
             None => "统计中…".to_owned(),
         };
         usage_row("clear-blackhole", meta, cx, move || {
@@ -56,7 +57,7 @@ pub(super) fn render_features_page(
     let sticky_note_footer = {
         let bus = event_bus.clone();
         let meta = match stats.sticky_note_count {
-            Some(count) => format!("{count} 条 · {}", format_bytes(stats.sticky_note_bytes)),
+            Some(count) => format!("{count} 条 · {}", format_file_size(stats.sticky_note_bytes)),
             None => "统计中…".to_owned(),
         };
         usage_row("clear-sticky-notes", meta, cx, move || {
@@ -67,7 +68,7 @@ pub(super) fn render_features_page(
     let sticker_board_footer = {
         let bus = event_bus.clone();
         let meta = match stats.sticker_board_count {
-            Some(count) => format!("{count} 张 · {}", format_bytes(stats.sticker_board_bytes)),
+            Some(count) => format!("{count} 张 · {}", format_file_size(stats.sticker_board_bytes)),
             None => "统计中…".to_owned(),
         };
         usage_row("clear-sticker-board", meta, cx, move || {
@@ -79,7 +80,7 @@ pub(super) fn render_features_page(
         let bus = event_bus.clone();
         let enabled = features.clipboard();
         let meta = match stats.clipboard_count {
-            Some(count) => format!("{count} 条 · {}", format_bytes(stats.clipboard_bytes)),
+            Some(count) => format!("{count} 条 · {}", format_file_size(stats.clipboard_bytes)),
             None => "统计中…".to_owned(),
         };
         v_flex()
@@ -228,56 +229,9 @@ fn feature_card(
     event_bus: &EventBus,
     cx: &App,
 ) -> impl IntoElement {
-    let bus = event_bus.clone();
-    let mut card = section_card(cx).child(
-        h_flex()
-            .w_full()
-            .min_h(px(32.0))
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(30.0))
-                            .h(px(30.0))
-                            .flex_shrink_0()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().secondary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(icon).size_4().text_color(if enabled {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted_foreground
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(feature.label()),
-                    ),
-            )
-            .child(toggle_switch(switch_id, enabled, false, move |next| {
-                dispatch_command(
-                    &bus,
-                    AppCommand::SetFeatureEnabled {
-                        feature,
-                        enabled: next,
-                    },
-                );
-            })),
-    );
+    let mut card = section_card(cx).child(feature_card_header(
+        switch_id, icon, feature, enabled, event_bus, cx,
+    ));
     if let Some(footer) = footer {
         card = card.child(footer);
     }

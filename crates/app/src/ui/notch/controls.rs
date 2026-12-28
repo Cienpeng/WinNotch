@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::{
-    App, ClickEvent, FontWeight, Image, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px, relative, svg,
+    FontWeight, Image, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px, relative, svg,
 };
 
 use crate::theme::{
@@ -13,11 +12,11 @@ use crate::theme::{
     notch_text_secondary,
 };
 
+use crate::ui::common::ClickCallback;
+
 use super::cover::render_album_cover;
 use super::media_model::ActiveMediaDisplay;
 use super::spectrum;
-
-pub(super) type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Action callbacks wired by `NotchView` into `MediaExpanded` interactive buttons.
 pub(super) struct MediaControlHandlers {

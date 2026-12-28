@@ -1,25 +1,20 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash as _, Hasher as _};
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
 use gpui_kit::{
-    App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, px,
+    App, InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, div, img, px,
 };
 use sticker_board::StickerItem;
 
 use crate::theme::sticky_note_accent;
+use crate::ui::common::{ClickCallback, stable_id_hash};
 use crate::ui::image_cache::CachedImage;
-
-pub(super) type StickerActionFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// Callbacks attached to a single Sticker Board thumbnail card.
 pub(super) struct StickerCardHandlers {
-    pub(super) on_toggle: StickerActionFn,
-    pub(super) on_delete: StickerActionFn,
+    pub(super) on_toggle: ClickCallback,
+    pub(super) on_delete: ClickCallback,
 }
 
 /// Renders one airy pure-white 2-column sticker card with active floating indicator and hover trash.
@@ -157,10 +152,4 @@ pub(super) fn render_sticker_card(
     }
 
     card
-}
-
-fn stable_id_hash(id: &str) -> usize {
-    let mut hasher = DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish() as usize
 }

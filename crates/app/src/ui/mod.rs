@@ -1,4 +1,5 @@
 pub(crate) mod clipboard_detail_window;
+pub(crate) mod common;
 pub(crate) mod image_cache;
 pub mod launcher;
 pub mod notch;

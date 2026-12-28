@@ -4,12 +4,12 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, BoxShadow, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Styled as _, Window, div, point, px, rgba,
-    transparent_black,
+    ParentElement as _, Styled as _, Window, div, point, px, rgba, transparent_black,
 };
 use launcher::CalcResult;
 
 use crate::theme::{LAUNCHER_CAPSULE_HEIGHT, LAUNCHER_SHADOW_BLUR, LAUNCHER_SHADOW_OFFSET_Y};
+use crate::ui::common::TextWidthCache;
 
 const TEXT_PRIMARY: u32 = 0x0F17_2AFF;
 const TEXT_MUTED: u32 = 0x6474_8BFF;
@@ -51,42 +51,6 @@ pub(super) fn launcher_card_shadow(ui_scale: f32) -> Vec<BoxShadow> {
     ]
 }
 
-/// Caches shaped inline-calc query width so `shape_line` only runs when text or font size changes.
-#[derive(Default)]
-pub(super) struct GhostWidthCache {
-    query: String,
-    font_bits: u32,
-    width: Pixels,
-}
-
-impl GhostWidthCache {
-    fn measure(&mut self, query_text: &str, font_size_f32: f32, window: &Window) -> Pixels {
-        let bits = font_size_f32.to_bits();
-        if self.query == query_text && self.font_bits == bits {
-            return self.width;
-        }
-        let font_size = px(font_size_f32);
-        let mut style = window.text_style();
-        style.font_size = font_size.into();
-        style.color = rgba(TEXT_PRIMARY).into();
-        let run = style.to_run(query_text.len());
-        let width = window
-            .text_system()
-            .shape_line(
-                SharedString::from(query_text.to_owned()),
-                font_size,
-                &[run],
-                None,
-            )
-            .width();
-        self.query.clear();
-        self.query.push_str(query_text);
-        self.font_bits = bits;
-        self.width = width;
-        width
-    }
-}
-
 /// Renders the standalone full-pill capsule search bar with inline math Ghost Text.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_input_bar(
@@ -94,7 +58,7 @@ pub(super) fn render_input_bar(
     query_text: &str,
     calc_result: Option<&CalcResult>,
     user_selected_list: bool,
-    ghost_cache: &mut GhostWidthCache,
+    ghost_cache: &mut TextWidthCache,
     ui_scale: f32,
     window: &Window,
     cx: &App,
@@ -141,7 +105,13 @@ pub(super) fn render_input_bar(
     let line_height = px(input_line_height(font_size_f32));
 
     let ghost_overlay = calc_result.filter(|_| !query_text.is_empty()).map(|calc| {
-        let text_width = ghost_cache.measure(query_text, font_size_f32, window);
+        let text_width = ghost_cache.measure_exact(
+            query_text,
+            font_size_f32,
+            None,
+            rgba(TEXT_PRIMARY).into(),
+            window,
+        );
 
         div()
             .absolute()

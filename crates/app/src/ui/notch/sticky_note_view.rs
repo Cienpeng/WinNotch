@@ -3,18 +3,17 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::{
     AsyncApp, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    linear_color_stop, linear_gradient, px, rgba, svg, transparent_black,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px, rgba, svg,
 };
 use sticky_note::StickyNote;
 
 use crate::theme::{
-    NOTCH_SHAPE_PARAMS, PET_NOTCH_SIZE, STICKY_NOTE_SIZE, notch_pin_accent, notch_surface_bg,
-    notch_text_muted, notch_text_primary,
+    NOTCH_SHAPE_PARAMS, PET_NOTCH_SIZE, STICKY_NOTE_SIZE, notch_pin_accent, notch_text_muted,
+    notch_text_primary,
 };
+use crate::ui::common::{ClickCallback, TextWidthCache, render_notch_edge_mask};
 
 use super::NotchView;
-use super::controls::ClickCallback;
 use super::idle_view::{PetSlotProps, render_clickable_pet};
 use super::marquee::sanitize_single_line;
 
@@ -92,9 +91,7 @@ pub(super) fn compute_sticky_marquee_offset(cycle_w: f32, elapsed_secs: f32, ui_
 pub(super) struct StickyNoteNotchState {
     active: Option<StickyNote>,
     single_line_text: String,
-    measured_text: String,
-    measured_font_tenths: u32,
-    measured_text_w: f32,
+    width_cache: TextWidthCache,
     box_w: f32,
     cycle_w: f32,
     offset_x: f32,
@@ -161,7 +158,13 @@ impl StickyNoteNotchState {
         }
 
         let font_size = STICKY_FONT_SIZE * ui_scale;
-        let text_w = self.measure_width(font_size, window);
+        let text_w = self.width_cache.measure_tenths(
+            &self.single_line_text,
+            font_size,
+            STICKY_FONT_WEIGHT,
+            notch_text_primary(),
+            window,
+        );
         let overflow_x = (text_w - box_w).max(0.0);
         let cycle_w = text_w + MARQUEE_GAP_PX * ui_scale;
         self.box_w = box_w;
@@ -230,36 +233,6 @@ impl StickyNoteNotchState {
                 }
             });
         }));
-    }
-
-    fn measure_width(&mut self, font_size: f32, window: &Window) -> f32 {
-        let tenths = (font_size * 10.0).round().max(1.0) as u32;
-        if self.measured_text == self.single_line_text && self.measured_font_tenths == tenths {
-            return self.measured_text_w;
-        }
-        let width = if self.single_line_text.is_empty() {
-            0.0
-        } else {
-            let mut style = window.text_style();
-            style.font_weight = STICKY_FONT_WEIGHT;
-            style.color = notch_text_primary();
-            let run = style.to_run(self.single_line_text.len());
-            window
-                .text_system()
-                .shape_line(
-                    SharedString::from(self.single_line_text.clone()),
-                    px(font_size),
-                    &[run],
-                    None,
-                )
-                .width()
-                .as_f32()
-        };
-        self.measured_text.clear();
-        self.measured_text.push_str(&self.single_line_text);
-        self.measured_font_tenths = tenths;
-        self.measured_text_w = width;
-        width
     }
 }
 
@@ -339,9 +312,9 @@ pub(super) fn render_sticky_note_bar(
                     .child(make_label(frame.text)),
             );
         if left_alpha > 0.01 {
-            viewport = viewport.child(render_edge_mask(true, fade_w, left_alpha));
+            viewport = viewport.child(render_notch_edge_mask(true, fade_w, left_alpha));
         }
-        viewport = viewport.child(render_edge_mask(false, fade_w, 1.0));
+        viewport = viewport.child(render_notch_edge_mask(false, fade_w, 1.0));
     }
 
     let unpin_icon_color = if frame.hovered {
@@ -392,30 +365,6 @@ pub(super) fn render_sticky_note_bar(
         );
 
     row.child(pill)
-}
-
-fn render_edge_mask(left_side: bool, fade_w: f32, alpha: f32) -> impl IntoElement {
-    let bg = notch_surface_bg().opacity(alpha);
-    let (c0, c1) = if left_side {
-        (bg, transparent_black())
-    } else {
-        (transparent_black(), bg)
-    };
-    let mask = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(fade_w))
-        .bg(linear_gradient(
-            90.0,
-            linear_color_stop(c0, 0.0),
-            linear_color_stop(c1, 1.0),
-        ));
-    if left_side {
-        mask.left_0()
-    } else {
-        mask.right_0()
-    }
 }
 
 #[cfg(test)]

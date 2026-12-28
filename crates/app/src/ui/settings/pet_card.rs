@@ -1,5 +1,5 @@
 use core_state::{AppCommand, AppConfig, EventBus, FeatureId};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, px,
@@ -9,7 +9,7 @@ use pet::{PetPose, all_skins};
 use crate::theme::PET_SETTINGS_PREVIEW_SIZE;
 use crate::ui::pet_canvas::render_pet_canvas;
 
-use super::components::{section_card, toggle_switch};
+use super::components::{feature_card_header, section_card, toggle_switch};
 use super::dispatch_command;
 
 /// Renders the `桌面宠物` feature card with expandable music-slot toggle and live skin preview grid.
@@ -21,57 +21,15 @@ pub(super) fn render_pet_feature_card(
     let enabled = config.features().pet();
     let show_in_music = config.pet().show_in_music();
     let active_skin_id = config.pet().skin_id();
-    let main_bus = event_bus.clone();
 
-    let mut card = section_card(cx).child(
-        h_flex()
-            .w_full()
-            .min_h(px(32.0))
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(30.0))
-                            .h(px(30.0))
-                            .flex_shrink_0()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().secondary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::Bot).size_4().text_color(if enabled {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted_foreground
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(cx.theme().foreground)
-                            .child(FeatureId::Pet.label()),
-                    ),
-            )
-            .child(toggle_switch("feat-pet", enabled, false, move |next| {
-                dispatch_command(
-                    &main_bus,
-                    AppCommand::SetFeatureEnabled {
-                        feature: FeatureId::Pet,
-                        enabled: next,
-                    },
-                );
-            })),
-    );
+    let mut card = section_card(cx).child(feature_card_header(
+        "feat-pet",
+        IconName::Bot,
+        FeatureId::Pet,
+        enabled,
+        event_bus,
+        cx,
+    ));
 
     if enabled {
         let music_bus = event_bus.clone();

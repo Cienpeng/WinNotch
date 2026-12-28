@@ -5,13 +5,14 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, AsyncApp, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
+    App, AsyncApp, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, WindowControlArea, actions, div,
     point, px, transparent_black,
 };
 
 use crate::state::AppRuntime;
+use crate::ui::common::ClickCallback;
 use crate::ui::sidebar::{ToolbarButtonTone, render_toolbar_icon_button};
 
 const DETAIL_KEY_CONTEXT: &str = "ClipboardDetail";
@@ -153,8 +154,7 @@ impl Render for ClipboardDetailWindow {
                 "复制全文",
                 Some(Box::new(cx.listener(|this, _, _, cx| {
                     this.copy_full_text(cx);
-                }))
-                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>),
+                })) as ClickCallback),
                 cx,
             )
         };

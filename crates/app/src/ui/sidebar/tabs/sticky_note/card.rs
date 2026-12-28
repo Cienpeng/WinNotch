@@ -1,24 +1,19 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash as _, Hasher as _};
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    App, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use sticky_note::StickyNote;
 
 use crate::theme::sticky_note_accent;
-
-pub(super) type NoteActionFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+use crate::ui::common::{ClickCallback, stable_id_hash};
 
 /// Callbacks attached to a sticky-note card.
 pub(super) struct StickyNoteCardHandlers {
-    pub(super) on_toggle_pin: NoteActionFn,
-    pub(super) on_delete: NoteActionFn,
+    pub(super) on_toggle_pin: ClickCallback,
+    pub(super) on_delete: ClickCallback,
 }
 
 /// Renders one airy sticky-note card with subtle pinned accent bar and lightweight hover icons.
@@ -168,10 +163,4 @@ pub(super) fn render_sticky_note_card(
             .child(text),
     )
     .child(actions)
-}
-
-fn stable_id_hash(id: &str) -> usize {
-    let mut hasher = DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish() as usize
 }

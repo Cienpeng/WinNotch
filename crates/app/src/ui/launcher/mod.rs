@@ -27,7 +27,8 @@ use crate::theme::{
     LAUNCHER_CARD_GAP, LAUNCHER_SHADOW_PAD_BOTTOM, LAUNCHER_SHADOW_PAD_TOP, LAUNCHER_SHADOW_PAD_X,
 };
 use icon_cache::AppIconCache;
-use input_bar::{GhostWidthCache, launcher_card_shadow, render_input_bar};
+use crate::ui::common::TextWidthCache;
+use input_bar::{launcher_card_shadow, render_input_bar};
 use result_list::{render_footer_bar, render_result_list};
 use tabs::render_tab_bar;
 
@@ -91,7 +92,7 @@ pub(crate) struct LauncherView {
     pub(super) request_id: u64,
     pub(super) is_expanded: bool,
     icon_cache: AppIconCache,
-    ghost_cache: GhostWidthCache,
+    ghost_cache: TextWidthCache,
     is_visible: bool,
     shown_at: Option<Instant>,
     pub(super) toast_message: Option<String>,
@@ -178,7 +179,7 @@ impl LauncherView {
             request_id: 0,
             is_expanded: false,
             icon_cache: AppIconCache::new(),
-            ghost_cache: GhostWidthCache::default(),
+            ghost_cache: TextWidthCache::default(),
             is_visible: false,
             shown_at: None,
             toast_message: None,

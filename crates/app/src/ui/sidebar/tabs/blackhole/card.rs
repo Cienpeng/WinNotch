@@ -2,26 +2,27 @@ use blackhole::StashedFile;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Styled as _, Window, div, px, transparent_black,
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Styled as _, Window, div, px, transparent_black,
 };
+
+use crate::ui::common::ClickCallback;
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
 use super::ext_badge::render_ext_badge;
 use super::BLACKHOLE_TAG_EDIT_KEY_CONTEXT;
 
-pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub(super) type CardMouseDownFn = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 /// Event callbacks wired by `BlackholeTabView` into each stashed file card.
 pub(super) struct CardHandlers {
     pub(super) on_drag_press: CardMouseDownFn,
-    pub(super) on_edit_tag: CardClickFn,
-    pub(super) on_confirm_tag: CardClickFn,
-    pub(super) on_cancel_tag: CardClickFn,
-    pub(super) on_copy: CardClickFn,
-    pub(super) on_reveal: CardClickFn,
-    pub(super) on_remove: CardClickFn,
+    pub(super) on_edit_tag: ClickCallback,
+    pub(super) on_confirm_tag: ClickCallback,
+    pub(super) on_cancel_tag: ClickCallback,
+    pub(super) on_copy: ClickCallback,
+    pub(super) on_reveal: ClickCallback,
+    pub(super) on_remove: ClickCallback,
 }
 
 /// Renders a single File Blackhole card with adaptive suffix badge, optional inline tag editor,

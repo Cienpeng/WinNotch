@@ -1,25 +1,24 @@
 use clipboard::{ClipboardItem, ContentKind};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 
 use super::super::{ToolbarButtonTone, render_card_icon_button};
 use super::card_body::{kind_icon, render_semantic_body};
-use crate::ui::image_cache::CachedImage;
 use crate::theme::sticky_note_accent;
+use crate::ui::common::ClickCallback;
+use crate::ui::image_cache::CachedImage;
 
 const DETAIL_BUTTON_MIN_CHARS: usize = 24;
 
-pub(super) type CardClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
 /// Event callbacks wired into each semantic clipboard card.
 pub(super) struct CardHandlers {
-    pub(super) on_select: CardClickFn,
-    pub(super) on_view_detail: CardClickFn,
-    pub(super) on_toggle_pin: CardClickFn,
-    pub(super) on_delete: CardClickFn,
+    pub(super) on_select: ClickCallback,
+    pub(super) on_view_detail: ClickCallback,
+    pub(super) on_toggle_pin: ClickCallback,
+    pub(super) on_delete: ClickCallback,
 }
 
 /// Returns `true` when a text clipboard entry contains line breaks or exceeds 24 characters.

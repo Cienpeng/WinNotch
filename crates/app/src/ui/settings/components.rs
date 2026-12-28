@@ -1,5 +1,4 @@
-use std::path::Path;
-
+use core_state::{AppCommand, EventBus, FeatureId};
 use gpui_kit::base::{NumberInput as BaseNumberInput, StepAction};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::Select;
@@ -14,7 +13,7 @@ use gpui_kit::{
     Window, WindowControlArea, div, px,
 };
 
-use super::ModeSelectState;
+use super::{ModeSelectState, dispatch_command};
 
 /// Shared height of the borderless draggable top bar across both panes of `settings_win`.
 pub(super) const SETTINGS_HEADER_HEIGHT: f32 = 44.0;
@@ -344,6 +343,65 @@ pub(super) fn status_badge(
         .into_any_element()
 }
 
+/// Standard header row for a feature module card (icon badge + feature title + master switch).
+pub(super) fn feature_card_header(
+    switch_id: &'static str,
+    icon: impl Into<Icon>,
+    feature: FeatureId,
+    enabled: bool,
+    event_bus: &EventBus,
+    cx: &App,
+) -> impl IntoElement {
+    let bus = event_bus.clone();
+    h_flex()
+        .w_full()
+        .min_h(px(32.0))
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .flex_shrink_0()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().secondary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size_4().text_color(if enabled {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().muted_foreground
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(feature.label()),
+                ),
+        )
+        .child(toggle_switch(switch_id, enabled, false, move |next| {
+            dispatch_command(
+                &bus,
+                AppCommand::SetFeatureEnabled {
+                    feature,
+                    enabled: next,
+                },
+            );
+        }))
+}
+
 /// Minimal single-line page heading placed at the top of each settings route.
 pub(super) fn page_header(title: &'static str, cx: &App) -> impl IntoElement {
     div()
@@ -352,32 +410,4 @@ pub(super) fn page_header(title: &'static str, cx: &App) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().foreground)
         .child(title)
-}
-
-/// Formats a byte count into a human-readable size string (`B` / `KB` / `MB`).
-pub(super) fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
-/// Recursively sums regular file sizes under `path` (0 when missing or unreadable).
-pub(super) fn path_size_bytes(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return 0;
-    };
-    if meta.is_file() {
-        return meta.len();
-    }
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .map(|entry| path_size_bytes(&entry.path()))
-        .sum()
 }

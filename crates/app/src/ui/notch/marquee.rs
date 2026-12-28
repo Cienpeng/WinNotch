@@ -1,11 +1,12 @@
 use std::time::Instant;
 
-use gpui_kit::{FontWeight, SharedString, Window, px};
+use gpui_kit::{FontWeight, Window};
 
 use crate::theme::{
     MEDIA_ORIG_FONT_SIZE, MEDIA_ORIG_FONT_WEIGHT, MEDIA_TRANS_FONT_SIZE, MEDIA_TRANS_FONT_WEIGHT,
     notch_text_primary,
 };
+use crate::ui::common::TextWidthCache;
 
 const LEAD_PAUSE_SECS: f32 = 0.8;
 const RESERVE_MS: u64 = 1_400;
@@ -45,10 +46,7 @@ struct StepCtx {
 
 #[derive(Default)]
 struct MarqueeLineState {
-    text: String,
-    font_tenths: u32,
-    weight: FontWeight,
-    text_w: f32,
+    width_cache: TextWidthCache,
     overflow_x: f32,
     needs_scroll: bool,
     elapsed_secs: f32,
@@ -64,45 +62,10 @@ impl MarqueeLineState {
     }
 
     fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    fn measure_width(
-        &mut self,
-        text: &str,
-        font_size: f32,
-        weight: FontWeight,
-        window: &Window,
-    ) -> f32 {
-        let tenths = (font_size * 10.0).round().max(1.0) as u32;
-        if self.text == text && self.font_tenths == tenths && self.weight == weight {
-            return self.text_w;
-        }
-        let width = if text.is_empty() {
-            0.0
-        } else {
-            let mut style = window.text_style();
-            style.font_weight = weight;
-            style.color = notch_text_primary();
-            let run = style.to_run(text.len());
-            window
-                .text_system()
-                .shape_line(
-                    SharedString::from(text.to_owned()),
-                    px(font_size),
-                    &[run],
-                    None,
-                )
-                .width()
-                .as_f32()
-                .ceil()
-        };
-        self.text.clear();
-        self.text.push_str(text);
-        self.font_tenths = tenths;
-        self.weight = weight;
-        self.text_w = width;
-        width
+        self.width_cache.clear();
+        self.overflow_x = 0.0;
+        self.needs_scroll = false;
+        self.reset_scroll();
     }
 
     fn update(
@@ -113,7 +76,10 @@ impl MarqueeLineState {
         ctx: StepCtx,
         window: &Window,
     ) -> MarqueeLayout {
-        let text_w = self.measure_width(text, font_size, weight, window);
+        let text_w = self
+            .width_cache
+            .measure_tenths(text, font_size, weight, notch_text_primary(), window)
+            .ceil();
         let overflow_x = (text_w - ctx.box_w).max(0.0);
         self.overflow_x = overflow_x;
         self.needs_scroll = ctx.box_w > 1.0 && overflow_x > 1.0;
@@ -215,9 +181,9 @@ impl LyricMarqueeState {
             tracing::debug!(
                 line_key = %self.line_key,
                 box_w = box_w.round(),
-                orig_w = self.original.text_w.round(),
+                orig_w = self.original.width_cache.width_f32().ceil().round(),
                 orig_scroll = orig_layout.needs_scroll,
-                trans_w = self.translation.text_w.round(),
+                trans_w = self.translation.width_cache.width_f32().ceil().round(),
                 trans_scroll = trans_layout.needs_scroll,
                 "[notch-ui] marquee line metrics"
             );

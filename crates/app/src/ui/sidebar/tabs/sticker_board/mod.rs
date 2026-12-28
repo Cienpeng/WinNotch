@@ -1,21 +1,20 @@
+mod actions;
 mod card;
 mod thumbnails;
 mod top_bar;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::time::Duration;
 
-use core_state::{AppCommand, EventBus, EventRecvError, StateEvent};
+use core_state::{EventBus, EventRecvError, StateEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AsyncApp, Context, ExternalPaths, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
-    Task, Window, actions, div, px,
+    App, AsyncApp, Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Task, Window,
+    actions, div, px,
 };
-use sticker_board::{StickerBoardService, StickerItem, StickerSource};
+use sticker_board::{StickerBoardService, StickerItem};
 
 use crate::state::AppRuntime;
 use crate::theme::sticky_note_accent;
@@ -23,7 +22,6 @@ use card::{StickerCardHandlers, render_sticker_card};
 use thumbnails::{LoadedStickerThumb, StickerThumbCache};
 
 const STICKER_BOARD_KEY_CONTEXT: &str = "StickerBoard";
-const STATUS_TOAST_DURATION: Duration = Duration::from_millis(2000);
 
 actions!(sticker_board, [PasteSticker]);
 
@@ -267,202 +265,6 @@ impl StickerBoardTabView {
         })
     }
 
-    fn sync_open_ids(&mut self, cx: &App) {
-        let runtime = cx.global::<AppRuntime>();
-        self.open_ids = self
-            .items
-            .iter()
-            .filter(|item| runtime.is_sticker_open(&item.id))
-            .map(|item| item.id.clone())
-            .collect();
-    }
-
-    fn refresh_items(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        self._refresh_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.list() })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(items) => {
-                    let active_ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
-                    view.items = items;
-                    view.sync_open_ids(cx);
-                    view.thumbnails.prune_unused(&active_ids, cx);
-                    view.thumbnails.ensure_loaded(&view.items, cx);
-                    cx.notify();
-                }
-                Err(err) => {
-                    tracing::warn!(?err, "[sticker-board-ui] failed to list stickers");
-                }
-            });
-        }));
-    }
-
-    fn show_hint(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.status_hint = Some(message.into());
-        cx.notify();
-        self._hint_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            cx.background_executor().timer(STATUS_TOAST_DURATION).await;
-            let _ = this.update(cx, |view, cx| {
-                view.status_hint = None;
-                cx.notify();
-            });
-        }));
-    }
-
-    fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if paths.is_empty() {
-            return;
-        }
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let (added, skipped) = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut added = 0usize;
-                    let mut skipped = 0usize;
-                    for path in paths {
-                        match service.add_from_file(&path) {
-                            Ok(Some(_)) => added += 1,
-                            Ok(None) => {}
-                            Err(_) => skipped += 1,
-                        }
-                    }
-                    (added, skipped)
-                })
-                .await;
-
-            let _ = this.update(cx, |view, cx| {
-                if added > 0 {
-                    view.event_bus
-                        .publish_event(StateEvent::StickerBoardChanged);
-                } else if skipped > 0 {
-                    view.show_hint("仅支持图片文件", cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    match win_platform::read_clipboard_image_png() {
-                        Ok(Some((bytes, _, _))) => service
-                            .add_from_clipboard_png(bytes)
-                            .map(|opt| opt.is_some())
-                            .map_err(|err| err.to_string()),
-                        Ok(None) => Ok(false),
-                        Err(err) => Err(err.to_string()),
-                    }
-                })
-                .await;
-
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(true) => {
-                    view.event_bus
-                        .publish_event(StateEvent::StickerBoardChanged);
-                }
-                Ok(false) => view.show_hint("剪贴板无图片", cx),
-                Err(err) => {
-                    tracing::warn!(%err, "[sticker-board-ui] failed to paste clipboard image");
-                    view.show_hint("读取剪贴板失败", cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_sticker(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(item) = self.items.iter().find(|i| i.id == id) else {
-            return;
-        };
-        if let StickerSource::FilePath(path) = &item.source
-            && !path.is_file()
-        {
-            self.delete_sticker(id, cx);
-            self.show_hint("原文件已失效", cx);
-            return;
-        }
-        if let Err(err) = self
-            .event_bus
-            .send_command(AppCommand::ToggleStickerWindow(id))
-        {
-            tracing::warn!(?err, "[sticker-board-ui] failed to toggle sticker window");
-        }
-    }
-
-    fn delete_sticker(&mut self, id: String, cx: &mut Context<Self>) {
-        let _ = self
-            .event_bus
-            .send_command(AppCommand::CloseStickerWindow(id.clone()));
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.delete(&id) })
-                .await;
-            let _ = this.update(cx, |view, _| match result {
-                Ok(true) => {
-                    view.event_bus
-                        .publish_event(StateEvent::StickerBoardChanged);
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::warn!(?err, "[sticker-board-ui] failed to remove sticker entry");
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn clear_all(&mut self, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
-            return;
-        }
-        let _ = self
-            .event_bus
-            .send_command(AppCommand::CloseAllStickerWindows);
-        let Some(service) = self.service.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.clear() })
-                .await;
-            let _ = this.update(cx, |view, cx| match result {
-                Ok(removed) => {
-                    tracing::info!(removed, "[sticker-board-ui] cleared sticker board index");
-                    view.items.clear();
-                    view.open_ids.clear();
-                    view.thumbnails.clear(None, cx);
-                    view.status_hint = None;
-                    view.event_bus
-                        .publish_event(StateEvent::StickerBoardChanged);
-                    cx.notify();
-                }
-                Err(err) => {
-                    tracing::warn!(?err, "[sticker-board-ui] failed to clear sticker board");
-                }
-            });
-        })
-        .detach();
-    }
-
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let paste_entity = cx.entity();
         let clear_entity = cx.entity();
@@ -491,49 +293,12 @@ impl StickerBoardTabView {
 
     fn render_grid(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.items.is_empty() {
-            let is_dark = cx.theme().is_dark();
-            let card_bg = if is_dark {
-                cx.theme().secondary.opacity(0.72)
-            } else {
-                cx.theme().background
-            };
-            let border = cx.theme().border.opacity(0.85);
-            let muted = cx.theme().muted_foreground;
-
-            return v_flex()
-                .w_full()
-                .flex_1()
-                .min_h(px(160.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_dashed()
-                .border_color(border)
-                .bg(card_bg)
-                .items_center()
-                .justify_center()
-                .gap_2p5()
-                .child(
-                    div()
-                        .w(px(40.0))
-                        .h(px(40.0))
-                        .rounded(cx.theme().radius_lg)
-                        .bg(cx
-                            .theme()
-                            .secondary
-                            .opacity(if is_dark { 0.8 } else { 0.7 }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(IconName::Images).size_5().text_color(muted)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(muted)
-                        .child("拖入图片或粘贴截图"),
-                )
-                .into_any_element();
+            return super::render_dashed_drop_placeholder(
+                IconName::Images,
+                "拖入图片或粘贴截图",
+                cx,
+            )
+            .into_any_element();
         }
 
         let mut rows = Vec::new();

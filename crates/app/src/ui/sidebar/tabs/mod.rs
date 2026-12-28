@@ -9,10 +9,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    transparent_black,
+    AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px, transparent_black,
 };
+
+use crate::ui::common::ClickCallback;
 
 pub(super) use blackhole::{BlackholeTabView, init_keybindings as init_blackhole_keys};
 pub(super) use clipboard::ClipboardTabView;
@@ -96,6 +97,56 @@ pub(super) fn render_empty_placeholder(
         )
 }
 
+/// Dashed rounded empty-state drop zone shared by drag-and-drop sidebar tabs.
+pub(super) fn render_dashed_drop_placeholder(
+    icon: impl Into<IconName>,
+    title: &str,
+    cx: &App,
+) -> gpui_kit::Div {
+    let is_dark = cx.theme().is_dark();
+    let card_bg = if is_dark {
+        cx.theme().secondary.opacity(0.72)
+    } else {
+        cx.theme().background
+    };
+    let border = cx.theme().border.opacity(0.85);
+    let muted = cx.theme().muted_foreground;
+
+    v_flex()
+        .w_full()
+        .flex_1()
+        .min_h(px(160.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_dashed()
+        .border_color(border)
+        .bg(card_bg)
+        .items_center()
+        .justify_center()
+        .gap_2p5()
+        .child(
+            div()
+                .w(px(40.0))
+                .h(px(40.0))
+                .rounded(cx.theme().radius_lg)
+                .bg(cx
+                    .theme()
+                    .secondary
+                    .opacity(if is_dark { 0.8 } else { 0.7 }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon.into()).size_5().text_color(muted)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(title.to_owned()),
+        )
+}
+
 /// Semantic hover/active color tone for circular sidebar toolbar icon buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolbarButtonTone {
@@ -103,8 +154,6 @@ pub(crate) enum ToolbarButtonTone {
     Success,
     Danger,
 }
-
-pub(crate) type ToolbarClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 fn tone_color(tone: ToolbarButtonTone, is_dark: bool, cx: &App) -> Hsla {
     match tone {
@@ -122,7 +171,7 @@ pub(super) fn render_card_icon_button(
     active_tint: bool,
     tone: ToolbarButtonTone,
     tooltip_text: &'static str,
-    on_click: ToolbarClickFn,
+    on_click: ClickCallback,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let is_dark = cx.theme().is_dark();
@@ -190,7 +239,7 @@ pub(crate) fn render_toolbar_icon_button(
     active_tint: bool,
     tone: ToolbarButtonTone,
     tooltip_text: &'static str,
-    on_click: Option<ToolbarClickFn>,
+    on_click: Option<ClickCallback>,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let is_dark = cx.theme().is_dark();

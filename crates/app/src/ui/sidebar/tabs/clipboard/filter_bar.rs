@@ -2,12 +2,13 @@ use clipboard::ContentKind;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, transparent_black,
 };
 
 use super::super::{ToolbarButtonTone, render_toolbar_icon_button};
 use crate::theme::sticky_note_accent;
+use crate::ui::common::ClickCallback;
 
 /// Active filter capsule selected in the semantic clipboard toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,7 +59,6 @@ impl ClipboardFilter {
     }
 }
 
-pub(super) type FilterClickFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub(super) type SelectFilterFn = Box<dyn Fn(&ClipboardFilter, &mut Window, &mut App) + 'static>;
 
 /// Renders the clipboard search pill, evenly spaced filter tabs, and result summary.
@@ -70,7 +70,7 @@ pub(super) fn render_filter_bar(
     total_shown: usize,
     unpinned_count: usize,
     on_select_filter: SelectFilterFn,
-    on_clear_unpinned: FilterClickFn,
+    on_clear_unpinned: ClickCallback,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let is_dark = cx.theme().is_dark();

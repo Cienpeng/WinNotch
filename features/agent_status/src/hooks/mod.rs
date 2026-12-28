@@ -199,6 +199,52 @@ pub fn remove_all_hooks() -> Vec<HookActionReport> {
         .collect()
 }
 
+/// Extracts optional `(session_id, summary)` metadata from a JSON object piped to hook CLI stdin.
+pub fn parse_hook_stdin_metadata(bytes: &[u8]) -> (Option<String>, Option<String>) {
+    if bytes.is_empty() {
+        return (None, None);
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes)
+    else {
+        return (None, None);
+    };
+    let session = map
+        .get("session_id")
+        .or_else(|| map.get("sessionId"))
+        .or_else(|| map.get("session"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let summary = map
+        .get("summary")
+        .or_else(|| map.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (session, summary)
+}
+
+/// Serializes a loopback `/agent/event` JSON payload for `--winnotch-hook` reporters.
+pub fn build_hook_event_payload(
+    agent: &str,
+    state: &str,
+    session: Option<&str>,
+    summary: Option<&str>,
+) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("agent".to_owned(), serde_json::json!(agent));
+    obj.insert("state".to_owned(), serde_json::json!(state));
+    if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("session_id".to_owned(), serde_json::json!(s));
+    }
+    if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("summary".to_owned(), serde_json::json!(s));
+    }
+    serde_json::Value::Object(obj).to_string()
+}
+
 fn display_short_path(path: PathBuf) -> String {
     if let Some(home) = dirs::home_dir()
         && let Ok(rel) = path.strip_prefix(&home)

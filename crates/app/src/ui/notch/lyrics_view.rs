@@ -1,16 +1,15 @@
 use gpui_kit::{
-    FontWeight, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    linear_color_stop, linear_gradient, px, transparent_black,
+    FontWeight, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
 };
 
 use crate::theme::{
     MEDIA_BODY_PAD_X, MEDIA_COL_GAP, MEDIA_COVER_SIZE, MEDIA_ORIG_FONT_SIZE,
     MEDIA_ORIG_FONT_WEIGHT, MEDIA_ORIG_LINE_HEIGHT, MEDIA_SIDE_SLOT_WIDTH, MEDIA_TRANS_FONT_SIZE,
-    MEDIA_TRANS_FONT_WEIGHT, MEDIA_TRANS_LINE_HEIGHT, PET_NOTCH_SIZE, notch_surface_bg,
-    notch_text_muted, notch_text_paused, notch_text_primary, notch_text_secondary,
+    MEDIA_TRANS_FONT_WEIGHT, MEDIA_TRANS_LINE_HEIGHT, PET_NOTCH_SIZE, notch_text_muted,
+    notch_text_paused, notch_text_primary, notch_text_secondary,
 };
+use crate::ui::common::{ClickCallback, render_notch_edge_mask};
 
-use super::controls::ClickCallback;
 use super::cover::render_album_cover;
 use super::idle_view::{PetSlotProps, render_clickable_pet};
 use super::marquee::{MarqueeFrame, MarqueeLayout};
@@ -260,34 +259,10 @@ fn render_marquee_line(
             .child(label),
     );
     if left_alpha > 0.01 {
-        row = row.child(render_edge_mask(true, fade_w, left_alpha));
+        row = row.child(render_notch_edge_mask(true, fade_w, left_alpha));
     }
     if right_alpha > 0.01 {
-        row = row.child(render_edge_mask(false, fade_w, right_alpha));
+        row = row.child(render_notch_edge_mask(false, fade_w, right_alpha));
     }
     row
-}
-
-fn render_edge_mask(left_side: bool, fade_w: f32, alpha: f32) -> impl IntoElement {
-    let bg = notch_surface_bg().opacity(alpha);
-    let (c0, c1) = if left_side {
-        (bg, transparent_black())
-    } else {
-        (transparent_black(), bg)
-    };
-    let mask = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(fade_w))
-        .bg(linear_gradient(
-            90.0,
-            linear_color_stop(c0, 0.0),
-            linear_color_stop(c1, 1.0),
-        ));
-    if left_side {
-        mask.left_0()
-    } else {
-        mask.right_0()
-    }
 }

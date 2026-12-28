@@ -8,8 +8,10 @@ use crate::theme::{
     PIN_FEEDBACK_SIZE, STICKY_NOTE_SIZE, idle_expanded_width, notch_hit_width, scaled, scaled_size,
 };
 
+use crate::ui::common::ClickCallback;
+
 use super::agent_view;
-use super::controls::{ClickCallback, MediaControlHandlers, render_media_expanded};
+use super::controls::{MediaControlHandlers, render_media_expanded};
 use super::drop_hub::{DropTarget, DropToast, drop_hub_body_size};
 use super::drop_hub_actions::DropHubSlotHandlers;
 use super::drop_hub_view;
@@ -238,33 +240,59 @@ pub(super) fn send_command(event_bus: &EventBus, command: AppCommand) {
     }
 }
 
+/// Bundled per-frame visual inputs passed from `NotchView::render` to `render_notch_body`.
+pub(super) struct NotchRenderFrame<'a> {
+    pub(super) effective: EffectiveNotchState,
+    pub(super) cached_hhmm: (u8, u8),
+    pub(super) telemetry: TelemetrySnapshot,
+    pub(super) blackhole_count: usize,
+    pub(super) show_blackhole_badge: bool,
+    pub(super) pet: PetSlotProps<'a>,
+    pub(super) show_pet_in_music: bool,
+    pub(super) hover_actions: &'a [HoverAction],
+    pub(super) drop_targets: &'a [DropTarget],
+    pub(super) hovered_drop_target: Option<DropTarget>,
+    pub(super) drop_toast: Option<&'a DropToast>,
+    pub(super) pin_feedback: Option<&'a PinNotchFeedback>,
+    pub(super) active_agent: Option<&'a ActiveAgentView>,
+    pub(super) agent_pulse_dim: bool,
+    pub(super) sticky_frame: Option<StickyMarqueeFrame>,
+    pub(super) media: Option<&'a ActiveMediaDisplay>,
+    pub(super) marquee: MarqueeFrame,
+    pub(super) phase_secs: f32,
+    pub(super) ui_scale: f32,
+    pub(super) event_bus: &'a EventBus,
+}
+
 /// Routes the resolved notch visual mode to its scaled content view.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_notch_body(
-    effective: EffectiveNotchState,
-    cached_hhmm: (u8, u8),
-    telemetry: TelemetrySnapshot,
-    blackhole_count: usize,
-    show_blackhole_badge: bool,
-    pet: PetSlotProps<'_>,
-    show_pet_in_music: bool,
-    hover_actions: &[HoverAction],
-    drop_targets: &[DropTarget],
-    hovered_drop_target: Option<DropTarget>,
-    drop_toast: Option<&DropToast>,
-    pin_feedback: Option<&PinNotchFeedback>,
-    active_agent: Option<&ActiveAgentView>,
-    agent_pulse_dim: bool,
-    sticky_frame: Option<StickyMarqueeFrame>,
-    media: Option<&ActiveMediaDisplay>,
-    marquee: MarqueeFrame,
-    phase_secs: f32,
-    ui_scale: f32,
-    event_bus: &EventBus,
+    frame: NotchRenderFrame<'_>,
     make_pet_click: impl FnOnce() -> ClickCallback,
     make_media_handlers: impl FnOnce() -> MediaControlHandlers,
     drop_handlers: DropHubSlotHandlers,
 ) -> Option<AnyElement> {
+    let NotchRenderFrame {
+        effective,
+        cached_hhmm,
+        telemetry,
+        blackhole_count,
+        show_blackhole_badge,
+        pet,
+        show_pet_in_music,
+        hover_actions,
+        drop_targets,
+        hovered_drop_target,
+        drop_toast,
+        pin_feedback,
+        active_agent,
+        agent_pulse_dim,
+        sticky_frame,
+        media,
+        marquee,
+        phase_secs,
+        ui_scale,
+        event_bus,
+    } = frame;
     Some(match effective {
         EffectiveNotchState::IdleMinimal => idle_view::render_idle_minimal(
             cached_hhmm,

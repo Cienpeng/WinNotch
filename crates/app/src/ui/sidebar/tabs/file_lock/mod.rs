@@ -1,10 +1,11 @@
+mod actions;
 mod card;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use core_state::{EventBus, EventRecvError, StateEvent};
-use file_lock::{DEFAULT_MAX_FILES, expand_targets, format_target_summary, format_targets_tooltip};
+use file_lock::{DEFAULT_MAX_FILES, format_target_summary, format_targets_tooltip};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -106,135 +107,12 @@ impl FileLockTabView {
         })
     }
 
-    pub(in crate::ui::sidebar) fn set_targets(
-        &mut self,
-        paths: Vec<PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
-        if paths.is_empty() {
-            return;
-        }
-        self.targets = paths;
-        self.truncated = false;
-        self.pid_errors.clear();
-        self.terminating_pids.clear();
-        self.start_scan(cx);
-    }
-
-    fn clear_targets(&mut self, cx: &mut Context<Self>) {
-        self.scan_generation = self.scan_generation.wrapping_add(1);
-        self._scan_task = None;
-        self.targets.clear();
-        self.truncated = false;
-        self.scan_state = ScanState::Idle;
-        self.pid_errors.clear();
-        self.terminating_pids.clear();
-        cx.notify();
-    }
-
-    fn start_scan(&mut self, cx: &mut Context<Self>) {
-        if self.targets.is_empty() {
-            self.scan_state = ScanState::Idle;
-            cx.notify();
-            return;
-        }
-        self.scan_generation = self.scan_generation.wrapping_add(1);
-        let generation = self.scan_generation;
-        let targets = self.targets.clone();
-        self.scan_state = ScanState::Scanning;
-        self.pid_errors.clear();
-        cx.notify();
-
-        self._scan_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    let expanded = expand_targets(&targets);
-                    let result = if expanded.files.is_empty() {
-                        Ok(Vec::new())
-                    } else {
-                        win_platform::find_locking_processes(&expanded.files)
-                    };
-                    (expanded.truncated, result)
-                })
-                .await;
-
-            let _ = this.update(cx, |view, cx| {
-                if view.scan_generation != generation {
-                    return;
-                }
-                let (truncated, result) = outcome;
-                view.truncated = truncated;
-                view.scan_state = match result {
-                    Ok(processes) => ScanState::Done(processes),
-                    Err(err) => {
-                        tracing::warn!(%err, "[file-lock-ui] Restart Manager scan failed");
-                        ScanState::Error(SharedString::from(err))
-                    }
-                };
-                cx.notify();
-            });
-        }));
-    }
-
-    fn terminate_pid(&mut self, pid: u32, cx: &mut Context<Self>) {
-        if !self.terminating_pids.insert(pid) {
-            return;
-        }
-        let generation = self.scan_generation;
-        self.pid_errors.remove(&pid);
-        cx.notify();
-
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { win_platform::terminate_process(pid) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.scan_generation != generation {
-                    return;
-                }
-                view.terminating_pids.remove(&pid);
-                match result {
-                    Ok(()) => {
-                        // Automatically re-scan to confirm the file lock is released.
-                        view.start_scan(cx);
-                    }
-                    Err(err) => {
-                        tracing::warn!(?err, pid, "[file-lock-ui] failed to terminate process");
-                        view.pid_errors.insert(pid, err);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
     fn render_drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_dark = cx.theme().is_dark();
         let accent = sticky_note_accent(is_dark);
-        let card_bg = if is_dark {
-            cx.theme().secondary.opacity(0.72)
-        } else {
-            cx.theme().background
-        };
-        let border = cx.theme().border.opacity(0.85);
-        let muted = cx.theme().muted_foreground;
 
-        v_flex()
+        super::render_dashed_drop_placeholder(IconName::FileLock, "拖入文件或文件夹", cx)
             .id("fl-drop-zone")
-            .w_full()
-            .flex_1()
-            .min_h(px(160.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_dashed()
-            .border_color(border)
-            .bg(card_bg)
-            .items_center()
-            .justify_center()
-            .gap_2p5()
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style
                     .border_color(accent)
@@ -249,27 +127,6 @@ impl FileLockTabView {
                     });
                 });
             }))
-            .child(
-                div()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .rounded(cx.theme().radius_lg)
-                    .bg(cx
-                        .theme()
-                        .secondary
-                        .opacity(if is_dark { 0.8 } else { 0.7 }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(IconName::FileLock).size_5().text_color(muted)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
-                    .child("拖入文件或文件夹"),
-            )
     }
 
     fn render_target_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

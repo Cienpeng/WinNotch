@@ -3,9 +3,10 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use agent_status::WIN_NOTCH_CLI_FLAG;
+use agent_status::{
+    WIN_NOTCH_CLI_FLAG, build_hook_event_payload, parse_hook_stdin_metadata,
+};
 use core_state::{AppConfig, DEFAULT_AGENT_PORT};
-use serde_json::{Value, json};
 
 const HOOK_IO_TIMEOUT: Duration = Duration::from_millis(200);
 const STDIN_SNIFF_TIMEOUT: Duration = Duration::from_millis(35);
@@ -43,7 +44,7 @@ pub(crate) fn try_run_hook_cli() -> Option<i32> {
     let summary = parsed.summary.or(stdin_summary);
 
     let port = parsed.port.unwrap_or_else(load_configured_port);
-    let payload = build_payload(&agent, &state, session.as_deref(), summary.as_deref());
+    let payload = build_hook_event_payload(&agent, &state, session.as_deref(), summary.as_deref());
     send_loopback_event(port, &payload);
     Some(0)
 }
@@ -120,41 +121,7 @@ fn sniff_stdin_metadata() -> (Option<String>, Option<String>) {
     let Ok(bytes) = rx.recv_timeout(STDIN_SNIFF_TIMEOUT) else {
         return (None, None);
     };
-    if bytes.is_empty() {
-        return (None, None);
-    }
-    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else {
-        return (None, None);
-    };
-    let session = map
-        .get("session_id")
-        .or_else(|| map.get("sessionId"))
-        .or_else(|| map.get("session"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let summary = map
-        .get("summary")
-        .or_else(|| map.get("message"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    (session, summary)
-}
-
-fn build_payload(agent: &str, state: &str, session: Option<&str>, summary: Option<&str>) -> String {
-    let mut obj = serde_json::Map::new();
-    obj.insert("agent".to_owned(), json!(agent));
-    obj.insert("state".to_owned(), json!(state));
-    if let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.insert("session_id".to_owned(), json!(s));
-    }
-    if let Some(s) = summary.map(str::trim).filter(|s| !s.is_empty()) {
-        obj.insert("summary".to_owned(), json!(s));
-    }
-    Value::Object(obj).to_string()
+    parse_hook_stdin_metadata(&bytes)
 }
 
 fn send_loopback_event(port: u16, json_body: &str) {

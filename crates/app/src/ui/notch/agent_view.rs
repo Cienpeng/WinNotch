@@ -11,8 +11,9 @@ use crate::theme::{
     notch_text_primary,
 };
 
+use crate::ui::common::ClickCallback;
+
 use super::NotchView;
-use super::controls::ClickCallback;
 use super::idle_view::{PetSlotProps, render_clickable_pet};
 
 /// Low-frequency breathing cadence for the `Working` status dot (never 60 FPS).

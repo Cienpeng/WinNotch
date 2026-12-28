@@ -4,10 +4,12 @@ mod components;
 mod features_page;
 mod general_page;
 mod hover_page;
+mod inputs;
 mod pet_card;
 mod shortcut_actions;
 mod shortcuts_page;
 mod sidebar_nav;
+mod stats;
 
 use std::time::Duration;
 
@@ -16,21 +18,23 @@ use agent_status::AgentHookInfo;
 use core_state::{
     AppCommand, AppConfig, AvoidMode, CLIPBOARD_MAX_IMAGE_CACHE_MB, CLIPBOARD_MAX_ITEMS,
     CLIPBOARD_MIN_IMAGE_CACHE_MB, CLIPBOARD_MIN_ITEMS, EventBus, EventRecvError, IdleMode,
-    ShortcutId, StateEvent, UI_SCALE_MAX_TENTHS, UI_SCALE_MIN_TENTHS, UiScale, default_data_dir,
+    ShortcutId, StateEvent, UI_SCALE_MAX_TENTHS, UI_SCALE_MIN_TENTHS,
 };
-use gpui_kit::base::StepAction;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, h_flex, v_flex};
+use gpui_kit::component::select::SelectEvent;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, actions,
 };
-use lyrics::LyricCache;
 
 use crate::state::AppRuntime;
-use components::{path_size_bytes, window_header_bar};
+use components::window_header_bar;
+use inputs::{
+    ModeOption, ModeSelectState, build_mode_select, sanitize_decimal_only, sanitize_digits_only,
+};
+use stats::CacheStats;
 
 const SETTINGS_KEY_CONTEXT: &str = "Settings";
 const TOAST_DURATION: Duration = Duration::from_millis(2400);
@@ -76,42 +80,6 @@ impl SettingsPage {
         }
     }
 }
-
-#[derive(Debug, Default)]
-pub(super) struct CacheStats {
-    pub(super) everything_running: Option<bool>,
-    pub(super) lyrics_count: Option<usize>,
-    pub(super) lyrics_bytes: u64,
-    pub(super) blackhole_count: Option<usize>,
-    pub(super) blackhole_bytes: u64,
-    pub(super) sticky_note_count: Option<usize>,
-    pub(super) sticky_note_bytes: u64,
-    pub(super) sticker_board_count: Option<usize>,
-    pub(super) sticker_board_bytes: u64,
-    pub(super) clipboard_count: Option<usize>,
-    pub(super) clipboard_bytes: u64,
-}
-
-/// Typed option entry backing settings mode dropdown selectors.
-#[derive(Clone)]
-pub(super) struct ModeOption<T: Copy + PartialEq + 'static> {
-    value: T,
-    label: &'static str,
-}
-
-impl<T: Copy + PartialEq + 'static> SelectItem for ModeOption<T> {
-    type Value = T;
-
-    fn title(&self) -> SharedString {
-        SharedString::from(self.label)
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-}
-
-pub(super) type ModeSelectState<T> = SelectState<Vec<ModeOption<T>>>;
 
 /// Independent centered Settings Center window view (`settings_win`).
 pub(crate) struct SettingsWindow {
@@ -283,222 +251,9 @@ impl SettingsWindow {
         }
     }
 
-    fn sync_mode_selects(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let avoid = self.config.avoid_mode();
-        if self.avoid_mode_select.read(cx).selected_value() != Some(&avoid) {
-            self.avoid_mode_select
-                .update(cx, |state, cx| state.set_selected_value(&avoid, window, cx));
-        }
-        let idle = self.config.idle_mode();
-        if self.idle_mode_select.read(cx).selected_value() != Some(&idle) {
-            self.idle_mode_select
-                .update(cx, |state, cx| state.set_selected_value(&idle, window, cx));
-        }
-    }
-
-    fn sync_scale_input(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let scale_str = self.config.ui_scale().format_value();
-        if self.ui_scale_input.read(cx).value().as_ref() != scale_str {
-            self.ui_scale_input
-                .update(cx, |state, cx| state.set_value(scale_str, window, cx));
-        }
-    }
-
-    fn sync_clipboard_limit_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let items_str = self.config.features().clipboard_max_items().to_string();
-        if self.clipboard_max_items_input.read(cx).value().as_ref() != items_str {
-            self.clipboard_max_items_input
-                .update(cx, |state, cx| state.set_value(items_str, window, cx));
-        }
-        let mb_str = self
-            .config
-            .features()
-            .clipboard_image_cache_mb()
-            .to_string();
-        if self
-            .clipboard_image_cache_mb_input
-            .read(cx)
-            .value()
-            .as_ref()
-            != mb_str
-        {
-            self.clipboard_image_cache_mb_input
-                .update(cx, |state, cx| state.set_value(mb_str, window, cx));
-        }
-    }
-
     /// Returns a cloned focus handle so `settings_window` can focus the view cleanly.
     pub(crate) fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
-    }
-
-    /// Commits any in-progress numeric input edits before closing or navigating away.
-    pub(crate) fn commit_pending_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_ui_scale(window, cx);
-        self.commit_clipboard_max_items(window, cx);
-        self.commit_clipboard_image_cache_mb(window, cx);
-    }
-
-    fn commit_ui_scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.config.ui_scale();
-        let raw = self.ui_scale_input.read(cx).value().to_string();
-        let trimmed = raw.trim();
-        let target = if trimmed.is_empty() {
-            current
-        } else {
-            trimmed
-                .parse::<f32>()
-                .map(UiScale::from_factor)
-                .unwrap_or(current)
-        };
-        let normalized = target.format_value();
-        if raw != normalized {
-            self.ui_scale_input
-                .update(cx, |s, cx| s.set_value(normalized, window, cx));
-        }
-        if target != current {
-            dispatch_command(&self.event_bus, AppCommand::SetUiScale(target));
-        }
-    }
-
-    fn step_ui_scale(&mut self, action: StepAction, window: &mut Window, cx: &mut Context<Self>) {
-        let base = self
-            .ui_scale_input
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<f32>()
-            .map(UiScale::from_factor)
-            .unwrap_or_else(|_| self.config.ui_scale());
-        let next = match action {
-            StepAction::Increment => base.increment(),
-            StepAction::Decrement => base.decrement(),
-        };
-        let next_str = next.format_value();
-        self.ui_scale_input.update(cx, |state, cx| {
-            state.focus(window, cx);
-            if state.value().as_ref() != next_str {
-                state.set_value(next_str, window, cx);
-            }
-        });
-        if next != self.config.ui_scale() {
-            dispatch_command(&self.event_bus, AppCommand::SetUiScale(next));
-        }
-    }
-
-    fn commit_clipboard_max_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.config.features().clipboard_max_items() as u64;
-        if let Some(next) = commit_bounded_u64_input(
-            &self.clipboard_max_items_input,
-            current,
-            CLIPBOARD_MIN_ITEMS as u64,
-            CLIPBOARD_MAX_ITEMS as u64,
-            window,
-            cx,
-        ) {
-            dispatch_command(
-                &self.event_bus,
-                AppCommand::SetClipboardMaxItems(next as usize),
-            );
-        }
-    }
-
-    fn commit_clipboard_image_cache_mb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.config.features().clipboard_image_cache_mb();
-        if let Some(next) = commit_bounded_u64_input(
-            &self.clipboard_image_cache_mb_input,
-            current,
-            CLIPBOARD_MIN_IMAGE_CACHE_MB,
-            CLIPBOARD_MAX_IMAGE_CACHE_MB,
-            window,
-            cx,
-        ) {
-            dispatch_command(&self.event_bus, AppCommand::SetClipboardImageCacheMb(next));
-        }
-    }
-
-    fn refresh_stats(&mut self, cx: &mut Context<Self>) {
-        let (
-            lyric_cache,
-            blackhole_service,
-            sticky_note_service,
-            sticker_board_service,
-            clipboard_service,
-        ) = {
-            let runtime = cx.global::<AppRuntime>();
-            (
-                runtime.lyric_controller().and_then(|c| c.cache()),
-                runtime.blackhole_service(),
-                runtime.sticky_note_service(),
-                runtime.sticker_board_service(),
-                runtime.clipboard_service(),
-            )
-        };
-        self.stats.everything_running = None;
-        cx.notify();
-
-        self._stats_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let computed = cx
-                .background_executor()
-                .spawn(async move {
-                    let everything_running = win_platform::is_everything_running();
-                    let data_dir = default_data_dir();
-                    let lyrics_count = Some(
-                        lyric_cache
-                            .and_then(|c| c.count().ok())
-                            .or_else(|| LyricCache::count_default_readonly().ok())
-                            .unwrap_or(0),
-                    );
-                    let lyrics_bytes = path_size_bytes(&data_dir.join("lyrics.db"))
-                        + path_size_bytes(&data_dir.join("lyrics.db-wal"));
-                    let blackhole_count = Some(
-                        blackhole_service
-                            .and_then(|s| s.count().ok())
-                            .or_else(|| blackhole::BlackholeService::count_default_readonly().ok())
-                            .unwrap_or(0),
-                    );
-                    let blackhole_bytes = path_size_bytes(&data_dir.join("blackhole.db"))
-                        + path_size_bytes(&data_dir.join("blackhole.db-wal"));
-                    let (sticky_note_count, sticky_note_bytes) =
-                        match sticky_note_service.and_then(|s| s.usage().ok()) {
-                            Some((c, b)) => (Some(c), b),
-                            None => (Some(0), 0),
-                        };
-                    let (sticker_board_count, sticker_board_bytes) =
-                        match sticker_board_service.and_then(|s| s.usage().ok()) {
-                            Some((c, b)) => (Some(c), b),
-                            None => (Some(0), 0),
-                        };
-                    let clipboard_count = Some(
-                        clipboard_service
-                            .and_then(|s| s.count().ok())
-                            .or_else(|| clipboard::ClipboardService::count_default_readonly().ok())
-                            .unwrap_or(0),
-                    );
-                    let clipboard_bytes = path_size_bytes(&data_dir.join("clipboard.db"))
-                        + path_size_bytes(&data_dir.join("clipboard.db-wal"))
-                        + path_size_bytes(&data_dir.join("clipboard_images"));
-                    CacheStats {
-                        everything_running: Some(everything_running),
-                        lyrics_count,
-                        lyrics_bytes,
-                        blackhole_count,
-                        blackhole_bytes,
-                        sticky_note_count,
-                        sticky_note_bytes,
-                        sticker_board_count,
-                        sticker_board_bytes,
-                        clipboard_count,
-                        clipboard_bytes,
-                    }
-                })
-                .await;
-
-            let _ = this.update(cx, |view, cx| {
-                view.stats = computed;
-                cx.notify();
-            });
-        }));
     }
 
     fn show_toast(&mut self, is_error: bool, message: String, cx: &mut Context<Self>) {
@@ -609,91 +364,6 @@ pub(super) fn dispatch_command(event_bus: &EventBus, cmd: AppCommand) {
     if let Err(err) = event_bus.send_command(cmd) {
         tracing::warn!(?err, "[settings] failed to dispatch command");
     }
-}
-
-fn build_mode_select<T: Copy + PartialEq + 'static>(
-    items: &[T],
-    active: T,
-    label_of: impl Fn(T) -> &'static str,
-    window: &mut Window,
-    cx: &mut Context<SettingsWindow>,
-) -> Entity<ModeSelectState<T>> {
-    let selected_index = items
-        .iter()
-        .position(|item| *item == active)
-        .map(IndexPath::new);
-    let options: Vec<ModeOption<T>> = items
-        .iter()
-        .copied()
-        .map(|value| ModeOption {
-            value,
-            label: label_of(value),
-        })
-        .collect();
-    cx.new(|cx| SelectState::new(options, selected_index, window, cx))
-}
-
-fn sanitize_decimal_only(
-    state: &Entity<InputState>,
-    window: &mut Window,
-    cx: &mut Context<SettingsWindow>,
-) {
-    let raw = state.read(cx).value().to_string();
-    let mut seen_dot = false;
-    let mut sanitized = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_digit() {
-            sanitized.push(ch);
-        } else if ch == '.' && !seen_dot {
-            seen_dot = true;
-            sanitized.push(ch);
-        }
-    }
-    if sanitized != raw {
-        state.update(cx, |s, cx| s.set_value(sanitized, window, cx));
-    }
-}
-
-fn sanitize_digits_only(
-    state: &Entity<InputState>,
-    window: &mut Window,
-    cx: &mut Context<SettingsWindow>,
-) {
-    let raw = state.read(cx).value().to_string();
-    if raw.chars().all(|c| c.is_ascii_digit()) {
-        return;
-    }
-    let sanitized: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if sanitized != raw {
-        state.update(cx, |s, cx| s.set_value(sanitized, window, cx));
-    }
-}
-
-fn commit_bounded_u64_input(
-    state: &Entity<InputState>,
-    current: u64,
-    min: u64,
-    max: u64,
-    window: &mut Window,
-    cx: &mut Context<SettingsWindow>,
-) -> Option<u64> {
-    let raw = state.read(cx).value().to_string();
-    let trimmed = raw.trim();
-    let fallback = current.clamp(min, max);
-    let clamped = if trimmed.is_empty() {
-        fallback
-    } else {
-        let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
-        digits
-            .parse::<u64>()
-            .map(|n| n.clamp(min, max))
-            .unwrap_or(fallback)
-    };
-    let normalized = clamped.to_string();
-    if raw != normalized {
-        state.update(cx, |s, cx| s.set_value(normalized, window, cx));
-    }
-    (clamped != current).then_some(clamped)
 }
 
 impl Render for SettingsWindow {

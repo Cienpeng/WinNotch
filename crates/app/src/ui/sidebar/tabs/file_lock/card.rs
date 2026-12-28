@@ -2,20 +2,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    App, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use win_platform::{LockingProcess, TerminateError};
 
-pub(super) type ProcessActionFn = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+use crate::ui::common::ClickCallback;
 
 /// Renders one airy locking-process card aligned with the `贴一贴` visual style.
 pub(super) fn render_process_card(
     process: &LockingProcess,
     terminate_error: Option<&TerminateError>,
     terminating: bool,
-    on_terminate: ProcessActionFn,
+    on_terminate: ClickCallback,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let pid = process.pid;

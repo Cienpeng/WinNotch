@@ -11,9 +11,9 @@ use crate::theme::{
     PET_NOTCH_SIZE, notch_control_bg, notch_control_hover_bg, notch_pet_accent, notch_text_muted,
     notch_text_primary, notch_text_secondary,
 };
+use crate::ui::common::ClickCallback;
 use crate::ui::pet_canvas::render_pet_canvas;
 
-use super::controls::ClickCallback;
 use super::layout::send_command;
 
 /// Bundled display props for the notch pet slot.
